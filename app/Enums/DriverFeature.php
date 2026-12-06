@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Enums;
+
+/**
+ * Runtime features a connected driver reports. Unlike DatabaseType (static catalogue
+ * facts), these may depend on the server version, e.g. MySQL 5.7 vs 8.0.
+ *
+ * Services must check a feature before using it and show the action as unavailable
+ * otherwise (CLAUDE.md §9 "Implement only features supported by the engine").
+ */
+enum DriverFeature: string
+{
+    case Schemas = 'schemas';
+    case MultipleDatabases = 'multiple_databases';
+    case Transactions = 'transactions';
+    case TransactionalDdl = 'transactional_ddl';
+    case Savepoints = 'savepoints';
+    case ReadOnlySessions = 'read_only_sessions';
+    case QueryCancellation = 'query_cancellation';
+    case Explain = 'explain';
+    case StoredProcedures = 'stored_procedures';
+    case StoredFunctions = 'stored_functions';
+    case Triggers = 'triggers';
+    case Events = 'events';
+    case Sequences = 'sequences';
+    case MaterializedViews = 'materialized_views';
+    case Ssl = 'ssl';
+}

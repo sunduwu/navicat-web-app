@@ -4,100 +4,44 @@ declare(strict_types=1);
 
 namespace App\Contracts\Database;
 
+use App\Data\Database\DriverCapabilities;
 use App\Enums\DatabaseType;
-use App\Exceptions\Database\DatabaseDriverException;
 
 /**
- * Common contract every database engine driver implements (CLAUDE.md §3).
+ * The contract every database engine driver implements (CLAUDE.md §3).
  *
- * Drivers encapsulate ALL engine-specific behaviour: connection handling, metadata
- * queries, SQL dialect and type conversion. Controllers and services must only talk
- * to this interface, never to PDO or an engine directly.
+ * It is composed of three focused contracts so services can depend on only what they
+ * use (interface segregation):
+ * - ConnectionLifecycleInterface — connect, disconnect, ping, test;
+ * - SchemaIntrospectorInterface — databases, schemas, tables, columns, indexes, FKs;
+ * - QueryExecutorInterface      — statements, table data paging, identifier quoting.
  *
- * Implementations are NOT shared between requests or users: the DriverRegistry
- * builds a fresh instance per connection.
+ * Differences from the example in CLAUDE.md, deliberately:
+ * - connect() takes a typed ConnectionConfig (secrets redacted, not serializable) and
+ *   returns nothing, so the native handle never leaves the driver;
+ * - table-level methods take a TableReference (name + schema + database) because a bare
+ *   table name is ambiguous on PostgreSQL, SQL Server and Oracle;
+ * - every method returns typed DTOs instead of free-form arrays, so all engines produce
+ *   the same shape for the API and UI;
+ * - executeQuery() takes QueryOptions (row limit, timeout, read-only).
  *
- * All methods throw DatabaseDriverException (or a subclass) on engine errors so that
- * callers can handle failures uniformly and never leak raw driver messages that might
- * contain credentials.
+ * Lifecycle rules:
+ * - one instance = one physical connection; DriverRegistry builds a fresh instance each
+ *   time and DatabaseConnectionManager decides when to reuse it;
+ * - instances are never shared between users;
+ * - all failures are DatabaseDriverException subclasses with user-safe messages.
+ *
+ * Optional, engine-specific abilities (query cancellation, EXPLAIN, DDL generation,
+ * backups…) are added as separate interfaces that a driver may also implement, and are
+ * advertised through capabilities(). Adding one never changes this interface.
  */
-interface DatabaseDriverInterface
+interface DatabaseDriverInterface extends ConnectionLifecycleInterface, QueryExecutorInterface, SchemaIntrospectorInterface
 {
     public function type(): DatabaseType;
 
     /**
-     * @param  array<string, mixed>  $config  Decrypted connection settings (host, port, credentials, ssl, timeouts…).
-     *
-     * @throws DatabaseDriverException
+     * Features available on the connected server (may depend on its version). Before
+     * connect() it returns the engine's baseline features.
      */
-    public function connect(array $config): mixed;
-
-    public function disconnect(): void;
-
-    public function isConnected(): bool;
-
-    /**
-     * @return array{success: bool, message: string, server_version?: string|null, latency_ms?: float}
-     *
-     * @throws DatabaseDriverException
-     */
-    public function testConnection(): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getDatabases(): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getSchemas(string $database): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getTables(string $database, ?string $schema = null): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getColumns(string $table, ?string $schema = null): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getIndexes(string $table): array;
-
-    /**
-     * @return list<array<string, mixed>>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getForeignKeys(string $table): array;
-
-    /**
-     * @param  array<int|string, mixed>  $bindings
-     * @return array<string, mixed>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function executeQuery(string $sql, array $bindings = []): array;
-
-    /**
-     * @param  array<string, mixed>  $options  Pagination, sorting and filtering options.
-     * @return array<string, mixed>
-     *
-     * @throws DatabaseDriverException
-     */
-    public function getTableData(string $table, array $options = []): array;
+    public function capabilities(): DriverCapabilities;
 }

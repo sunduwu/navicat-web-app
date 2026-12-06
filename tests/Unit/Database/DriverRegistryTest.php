@@ -11,7 +11,7 @@ use App\Services\Database\DriverRegistry;
 use Illuminate\Container\Container;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\Fixtures\Drivers\StubSQLiteDriver;
+use Tests\Fixtures\Drivers\FakeSqliteDriver;
 
 class DriverRegistryTest extends TestCase
 {
@@ -46,19 +46,19 @@ class DriverRegistryTest extends TestCase
 
     public function test_it_builds_a_fresh_instance_per_call(): void
     {
-        $this->registry->register(DatabaseType::SQLite, StubSQLiteDriver::class);
+        $this->registry->register(DatabaseType::SQLite, FakeSqliteDriver::class);
 
         $first = $this->registry->make(DatabaseType::SQLite);
         $second = $this->registry->make(DatabaseType::SQLite);
 
-        $this->assertInstanceOf(StubSQLiteDriver::class, $first);
+        $this->assertInstanceOf(FakeSqliteDriver::class, $first);
         $this->assertNotSame($first, $second);
         $this->assertSame([DatabaseType::SQLite], $this->registry->registeredTypes());
     }
 
     public function test_driver_type_must_match_registration(): void
     {
-        $this->registry->register(DatabaseType::MySQL, StubSQLiteDriver::class);
+        $this->registry->register(DatabaseType::MySQL, FakeSqliteDriver::class);
 
         $this->expectException(InvalidDriverException::class);
 

@@ -12,4 +12,9 @@ class DriverNotRegisteredException extends DatabaseDriverException
     {
         return new self(sprintf('No driver is registered for %s.', $type->label()));
     }
+
+    public function errorCode(): string
+    {
+        return 'driver_unavailable';
+    }
 }

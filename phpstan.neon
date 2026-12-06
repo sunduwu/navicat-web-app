@@ -8,6 +8,7 @@ parameters:
         - config/security.php
         - config/database-drivers.php
         - config/dev.php
+        - config/database-connections.php
         - database
         - routes
         - tests

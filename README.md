@@ -53,6 +53,9 @@ app/
 ├── Drivers/<Engine>/                                # one folder per engine (empty until Phase 2/8)
 ├── Enums/                                           # Role, Permission, DatabaseType, DatabaseObjectType
 ├── Exceptions/Database/                             # typed driver exceptions
+├── Data/Database/                                   # typed DTOs: ConnectionConfig (secrets redacted), metadata, QueryResult
+├── Services/Database/DatabaseConnectionManager.php  # the only way to open user connections (reuse, reconnect, events)
+├── Services/Database/ConnectionPolicy.php           # SSRF protection + SQLite path restrictions
 ├── Services/Database/DriverRegistry.php             # engine → driver class map (config/database-drivers.php)
 ├── Services/Database/EngineCatalog.php              # real availability: driver registered + PHP extension loaded
 ├── Http/Controllers/{Auth,Settings}/                # thin controllers
@@ -76,9 +79,7 @@ resources/js/
 
 ### Adding a database driver (Phase 2+)
 
-1. Implement `App\Contracts\Database\DatabaseDriverInterface` in `app/Drivers/<Engine>/`.
-2. Register it in `config/database-drivers.php`.
-3. The engine shows as **Ready** in the UI as soon as the required PHP extension is loaded.
+See [app/Drivers/README.md](app/Drivers/README.md) for the driver contract, the rules every driver must follow and the checklist. Limits and the network policy for user connections live in `config/database-connections.php`.
 
 ### Security baseline
 

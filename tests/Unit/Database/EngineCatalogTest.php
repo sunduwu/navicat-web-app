@@ -9,7 +9,7 @@ use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use Illuminate\Container\Container;
 use PHPUnit\Framework\TestCase;
-use Tests\Fixtures\Drivers\StubSQLiteDriver;
+use Tests\Fixtures\Drivers\FakeSqliteDriver;
 
 class EngineCatalogTest extends TestCase
 {
@@ -28,7 +28,7 @@ class EngineCatalogTest extends TestCase
     public function test_engine_is_available_only_with_driver_and_extension(): void
     {
         $registry = new DriverRegistry(new Container);
-        $registry->register(DatabaseType::SQLite, StubSQLiteDriver::class);
+        $registry->register(DatabaseType::SQLite, FakeSqliteDriver::class);
 
         $withExtension = new EngineCatalog($registry, static fn (string $ext): bool => $ext === 'pdo_sqlite');
         $withoutExtension = new EngineCatalog($registry, static fn (): bool => false);

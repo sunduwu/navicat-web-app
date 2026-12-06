@@ -1,0 +1,125 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Enums;
+
+/**
+ * Database engines the platform targets (CLAUDE.md §3).
+ *
+ * This enum only describes static engine characteristics. Whether an engine is
+ * actually usable is decided at runtime by the DriverRegistry (a driver class must be
+ * registered) and by the presence of the required PHP extension.
+ */
+enum DatabaseType: string
+{
+    case MySQL = 'mysql';
+    case MariaDB = 'mariadb';
+    case PostgreSQL = 'pgsql';
+    case SQLServer = 'sqlsrv';
+    case SQLite = 'sqlite';
+    case Oracle = 'oracle';
+    case CockroachDB = 'cockroachdb';
+
+    public function label(): string
+    {
+        return match ($this) {
+            self::MySQL => 'MySQL',
+            self::MariaDB => 'MariaDB',
+            self::PostgreSQL => 'PostgreSQL',
+            self::SQLServer => 'Microsoft SQL Server',
+            self::SQLite => 'SQLite',
+            self::Oracle => 'Oracle Database',
+            self::CockroachDB => 'CockroachDB',
+        };
+    }
+
+    public function defaultPort(): ?int
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB => 3306,
+            self::PostgreSQL => 5432,
+            self::SQLServer => 1433,
+            self::SQLite => null,
+            self::Oracle => 1521,
+            self::CockroachDB => 26257,
+        };
+    }
+
+    /**
+     * PHP extension the driver depends on.
+     */
+    public function requiredExtension(): string
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB => 'pdo_mysql',
+            self::PostgreSQL, self::CockroachDB => 'pdo_pgsql',
+            self::SQLServer => 'pdo_sqlsrv',
+            self::SQLite => 'pdo_sqlite',
+            self::Oracle => 'oci8',
+        };
+    }
+
+    /**
+     * Roadmap phase in which the driver is scheduled (CLAUDE.md §20).
+     */
+    public function plannedPhase(): int
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB, self::PostgreSQL, self::SQLite => 2,
+            self::SQLServer, self::Oracle, self::CockroachDB => 8,
+        };
+    }
+
+    public function isFileBased(): bool
+    {
+        return $this === self::SQLite;
+    }
+
+    /**
+     * Whether the engine has a schema level between database and objects.
+     */
+    public function supportsSchemas(): bool
+    {
+        return match ($this) {
+            self::PostgreSQL, self::SQLServer, self::Oracle, self::CockroachDB => true,
+            self::MySQL, self::MariaDB, self::SQLite => false,
+        };
+    }
+
+    /**
+     * Object categories the explorer may show for this engine.
+     *
+     * @return list<DatabaseObjectType>
+     */
+    public function supportedObjectTypes(): array
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::Procedure,
+                DatabaseObjectType::Function, DatabaseObjectType::Trigger, DatabaseObjectType::Event,
+            ],
+            self::PostgreSQL => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::MaterializedView,
+                DatabaseObjectType::Function, DatabaseObjectType::Procedure, DatabaseObjectType::Trigger,
+                DatabaseObjectType::Sequence,
+            ],
+            self::SQLServer => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::Procedure,
+                DatabaseObjectType::Function, DatabaseObjectType::Trigger, DatabaseObjectType::Sequence,
+            ],
+            self::SQLite => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::Trigger,
+            ],
+            self::Oracle => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::MaterializedView,
+                DatabaseObjectType::Procedure, DatabaseObjectType::Function, DatabaseObjectType::Package,
+                DatabaseObjectType::Trigger, DatabaseObjectType::Sequence,
+            ],
+            self::CockroachDB => [
+                DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::MaterializedView,
+                DatabaseObjectType::Function, DatabaseObjectType::Sequence,
+            ],
+        };
+    }
+}

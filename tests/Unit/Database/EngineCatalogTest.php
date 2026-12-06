@@ -1,0 +1,58 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Database;
+
+use App\Enums\DatabaseType;
+use App\Services\Database\DriverRegistry;
+use App\Services\Database\EngineCatalog;
+use Illuminate\Container\Container;
+use PHPUnit\Framework\TestCase;
+use Tests\Fixtures\Drivers\StubSQLiteDriver;
+
+class EngineCatalogTest extends TestCase
+{
+    public function test_engines_without_drivers_are_unavailable(): void
+    {
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), static fn (): bool => true);
+
+        foreach ($catalog->all() as $engine) {
+            $this->assertFalse($engine['driverRegistered']);
+            $this->assertFalse($engine['available'], $engine['type']);
+        }
+
+        $this->assertCount(count(DatabaseType::cases()), $catalog->all());
+    }
+
+    public function test_engine_is_available_only_with_driver_and_extension(): void
+    {
+        $registry = new DriverRegistry(new Container);
+        $registry->register(DatabaseType::SQLite, StubSQLiteDriver::class);
+
+        $withExtension = new EngineCatalog($registry, static fn (string $ext): bool => $ext === 'pdo_sqlite');
+        $withoutExtension = new EngineCatalog($registry, static fn (): bool => false);
+
+        $this->assertTrue($withExtension->describe(DatabaseType::SQLite)['available']);
+        $this->assertFalse($withoutExtension->describe(DatabaseType::SQLite)['available']);
+        $this->assertTrue($withoutExtension->describe(DatabaseType::SQLite)['driverRegistered']);
+    }
+
+    public function test_description_contains_engine_characteristics(): void
+    {
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), static fn (): bool => false);
+
+        $pgsql = $catalog->describe(DatabaseType::PostgreSQL);
+
+        $this->assertSame('PostgreSQL', $pgsql['label']);
+        $this->assertSame(5432, $pgsql['defaultPort']);
+        $this->assertTrue($pgsql['supportsSchemas']);
+        $this->assertSame('pdo_pgsql', $pgsql['requiredExtension']);
+        $this->assertContains('Materialized Views', array_column($pgsql['objectTypes'], 'label'));
+
+        $sqlite = $catalog->describe(DatabaseType::SQLite);
+        $this->assertNull($sqlite['defaultPort']);
+        $this->assertTrue($sqlite['fileBased']);
+        $this->assertNotContains('Procedures', array_column($sqlite['objectTypes'], 'label'));
+    }
+}

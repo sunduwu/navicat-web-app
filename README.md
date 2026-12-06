@@ -1,0 +1,96 @@
+# DB Studio
+
+A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
+
+**Status: Phase 1 (Foundation) complete.** No database drivers are implemented yet, so the app cannot connect to user databases. Connectivity starts in Phase 2.
+
+## Stack
+
+| Layer    | Technology |
+|----------|------------|
+| Backend  | Laravel 12, PHP 8.2+ (8.3 recommended for production) |
+| Frontend | Vue 3 + TypeScript, Inertia.js v3, Pinia, Tailwind CSS v4, lucide icons |
+| App DB   | SQLite locally; PostgreSQL or MySQL 8 / MariaDB 10.3+ in production |
+| Quality  | PHPUnit, Larastan (level 8), Pint (PSR-12/Laravel), vue-tsc, Vitest |
+
+## Getting started (local)
+
+```bash
+composer install
+npm install
+cp .env.example .env          # then set DEV_ADMIN_PASSWORD
+php artisan key:generate
+php artisan migrate
+php artisan db:seed           # creates admin@dbstudio.test (local only)
+npm run build                 # or: npm run dev (HMR)
+php artisan serve
+```
+
+There is no public registration. To create users:
+
+```bash
+php artisan app:create-user admin@example.com --name="Jane Admin" --role=super_admin
+```
+
+Roles: `super_admin`, `admin`, `dba`, `developer`, `read_only` (the default).
+
+## Quality checks
+
+```bash
+php artisan test                        # PHPUnit feature + unit tests
+vendor/bin/phpstan analyse              # Larastan, level 8
+vendor/bin/pint --test                  # code style
+npm run type-check                      # vue-tsc
+npm test                                # Vitest component/unit tests
+npm run build                           # production bundle
+```
+
+## Architecture (Phase 1)
+
+```
+app/
+├── Contracts/Database/DatabaseDriverInterface.php   # contract every engine driver implements
+├── Drivers/<Engine>/                                # one folder per engine (empty until Phase 2/8)
+├── Enums/                                           # Role, Permission, DatabaseType, DatabaseObjectType
+├── Exceptions/Database/                             # typed driver exceptions
+├── Services/Database/DriverRegistry.php             # engine → driver class map (config/database-drivers.php)
+├── Services/Database/EngineCatalog.php              # real availability: driver registered + PHP extension loaded
+├── Http/Controllers/{Auth,Settings}/                # thin controllers
+├── Http/Middleware/                                 # Inertia sharing, security headers/CSP, active-user check
+├── Listeners/RecordAuthenticationActivity.php       # auth events → "audit" log channel
+└── Console/Commands/CreateUserCommand.php
+
+resources/js/
+├── pages/            # Inertia pages: Auth/Login, Workspace/Index
+├── layouts/          # AppLayout (menu bar, toolbar, resizable explorer, tabs, messages, status bar), GuestLayout
+├── components/
+│   ├── explorer/     # lazy-loading tree (flat rows, keyboard nav), engine status list
+│   ├── workspace/    # tab bar (drag reorder, context menu), tab registry, tab views
+│   ├── layout/       # MenuBar, MainToolbar, StatusBar, OutputPanel
+│   └── ui/           # MenuList, ContextMenu
+├── composables/      # useTheme, useResizable, useShortcuts, useExplorerTree, useAppCommands, useContextMenu
+├── stores/           # workspace tabs (persisted per user), layout, messages
+├── types/            # shared server↔client contracts
+└── utils/
+```
+
+### Adding a database driver (Phase 2+)
+
+1. Implement `App\Contracts\Database\DatabaseDriverInterface` in `app/Drivers/<Engine>/`.
+2. Register it in `config/database-drivers.php`.
+3. The engine shows as **Ready** in the UI as soon as the required PHP extension is loaded.
+
+### Security baseline
+
+- Session regeneration on login, per-account and per-IP login throttling, inactive-account lockout, session invalidation of deactivated users, and logout of other devices on password change.
+- Gates for each permission. Inactive users are denied everything. `role` is not mass-assignable.
+- Shared Inertia props are whitelisted and never include a password hash or tokens.
+- Security headers on every response. A strict nonce-based CSP, HSTS and HTTPS-forcing are enabled automatically when `APP_ENV=production`.
+- Encrypted sessions. Auth events go to `storage/logs/audit-*.log`; credentials are never logged.
+
+## Known limitations
+
+- Local PHP is 8.2 (XAMPP), so the project pins Laravel 12. CLAUDE.md targets PHP 8.3+. Upgrade the runtime, then Laravel 13, when deploying.
+- The XAMPP MariaDB (10.1) is too old for Laravel 12, so local development uses SQLite for the application database.
+- Features from later phases are shown as disabled controls labelled with their phase. None are simulated.
+- No E2E (Playwright) tests yet. Docker/Nginx/Supervisor deployment files are not created yet.

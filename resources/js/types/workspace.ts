@@ -1,0 +1,30 @@
+/**
+ * Workspace tab kinds. Phase 1 ships informational/settings tabs; later phases add
+ * multi-instance kinds such as 'query' (Phase 4), 'table-data' (Phase 5) and
+ * 'table-designer' (Phase 6) by extending this list and the component registry.
+ */
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings'] as const;
+
+export type TabKind = (typeof TAB_KINDS)[number];
+
+export interface WorkspaceTab {
+    id: string;
+    kind: TabKind;
+    title: string;
+    /** Kind-specific parameters (e.g. connection id + table name in later phases). Must be JSON-serialisable. */
+    params: Record<string, string | number | boolean | null>;
+}
+
+export interface OpenTabOptions {
+    title?: string;
+    params?: WorkspaceTab['params'];
+    /**
+     * Singleton key: opening a tab with the same kind + key focuses the existing tab
+     * instead of creating a duplicate. Defaults to the kind itself.
+     */
+    key?: string;
+}
+
+export function isTabKind(value: unknown): value is TabKind {
+    return typeof value === 'string' && (TAB_KINDS as readonly string[]).includes(value);
+}

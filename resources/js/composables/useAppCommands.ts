@@ -1,0 +1,250 @@
+import { router } from '@inertiajs/vue3';
+import {
+    ArchiveRestore,
+    Braces,
+    Cable,
+    Database,
+    Download,
+    Eye,
+    HardDrive,
+    Info,
+    Keyboard,
+    LogOut,
+    Monitor,
+    Moon,
+    PanelBottom,
+    PanelLeft,
+    Search,
+    Settings,
+    SquareTerminal,
+    Sun,
+    Table2,
+    Upload,
+    Users,
+    X,
+} from 'lucide-vue-next';
+import { computed, type Component } from 'vue';
+import { useTheme } from '@/composables/useTheme';
+import { useLayoutStore } from '@/stores/layout';
+import { useWorkspaceStore } from '@/stores/workspace';
+import type { MenuActionItem, MenuDefinition } from '@/types/menu';
+import { routes } from '@/utils/routes';
+
+export interface AppCommand {
+    id: string;
+    label: string;
+    icon?: Component;
+    shortcut?: string;
+    /** Set for features not implemented yet, so the UI shows them as unavailable. */
+    unavailable?: string;
+    run?: () => void;
+}
+
+/** Display form of each shortcut; the matching handlers are registered in AppLayout. */
+export const SHORTCUTS = {
+    toggleExplorer: 'Ctrl+B',
+    toggleOutput: 'Ctrl+J',
+    focusExplorerSearch: '/',
+    closeTab: 'Alt+W',
+    closeAllTabs: 'Alt+Shift+W',
+    nextTab: 'Alt+]',
+    previousTab: 'Alt+[',
+    toggleTheme: 'Ctrl+Shift+L',
+    openSettings: 'Ctrl+,',
+    openShortcuts: 'F1',
+} as const;
+
+const phase = (n: number): string => `Available in Phase ${n}`;
+
+/**
+ * Every user-triggerable action in the shell, defined once and reused by the menu bar,
+ * toolbar, context menus and keyboard shortcuts so behaviour never diverges.
+ */
+export function useAppCommands() {
+    const workspace = useWorkspaceStore();
+    const layout = useLayoutStore();
+    const theme = useTheme();
+
+    const commands = {
+        newConnection: { id: 'new-connection', label: 'New Connection…', icon: Cable, unavailable: phase(2) },
+        newQuery: { id: 'new-query', label: 'New Query', icon: SquareTerminal, unavailable: phase(4) },
+        newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: phase(6) },
+        newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: phase(6) },
+        newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: phase(6) },
+        importWizard: { id: 'import', label: 'Import Wizard…', icon: Upload, unavailable: phase(7) },
+        exportWizard: { id: 'export', label: 'Export Wizard…', icon: Download, unavailable: phase(7) },
+        backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },
+        restore: { id: 'restore', label: 'Restore…', icon: ArchiveRestore, unavailable: phase(9) },
+        userManagement: { id: 'users', label: 'User Management', icon: Users, unavailable: phase(9) },
+
+        openWelcome: { id: 'open-welcome', label: 'Welcome', icon: Info, run: () => workspace.open('welcome') },
+        openEngines: {
+            id: 'open-engines',
+            label: 'Database Engines',
+            icon: Database,
+            run: () => workspace.open('engines'),
+        },
+        openShortcuts: {
+            id: 'open-shortcuts',
+            label: 'Keyboard Shortcuts',
+            icon: Keyboard,
+            shortcut: SHORTCUTS.openShortcuts,
+            run: () => workspace.open('shortcuts'),
+        },
+        openSettings: {
+            id: 'open-settings',
+            label: 'Settings',
+            icon: Settings,
+            shortcut: SHORTCUTS.openSettings,
+            run: () => workspace.open('settings'),
+        },
+
+        closeTab: {
+            id: 'close-tab',
+            label: 'Close Tab',
+            icon: X,
+            shortcut: SHORTCUTS.closeTab,
+            run: () => workspace.activeId && workspace.close(workspace.activeId),
+        },
+        closeAllTabs: {
+            id: 'close-all-tabs',
+            label: 'Close All Tabs',
+            shortcut: SHORTCUTS.closeAllTabs,
+            run: () => workspace.closeAll(),
+        },
+        nextTab: { id: 'next-tab', label: 'Next Tab', shortcut: SHORTCUTS.nextTab, run: () => workspace.cycle(1) },
+        previousTab: {
+            id: 'previous-tab',
+            label: 'Previous Tab',
+            shortcut: SHORTCUTS.previousTab,
+            run: () => workspace.cycle(-1),
+        },
+
+        toggleExplorer: {
+            id: 'toggle-explorer',
+            label: 'Database Explorer',
+            icon: PanelLeft,
+            shortcut: SHORTCUTS.toggleExplorer,
+            run: () => layout.toggleExplorer(),
+        },
+        toggleOutput: {
+            id: 'toggle-output',
+            label: 'Messages Panel',
+            icon: PanelBottom,
+            shortcut: SHORTCUTS.toggleOutput,
+            run: () => layout.toggleOutput(),
+        },
+        focusExplorerSearch: {
+            id: 'focus-explorer-search',
+            label: 'Find in Explorer',
+            icon: Search,
+            shortcut: SHORTCUTS.focusExplorerSearch,
+            run: () => layout.focusExplorerSearch(),
+        },
+
+        themeLight: { id: 'theme-light', label: 'Light', icon: Sun, run: () => theme.setPreference('light') },
+        themeDark: { id: 'theme-dark', label: 'Dark', icon: Moon, run: () => theme.setPreference('dark') },
+        themeSystem: {
+            id: 'theme-system',
+            label: 'Use System Setting',
+            icon: Monitor,
+            run: () => theme.setPreference('system'),
+        },
+        toggleTheme: {
+            id: 'toggle-theme',
+            label: 'Toggle Theme',
+            shortcut: SHORTCUTS.toggleTheme,
+            run: () => theme.toggle(),
+        },
+
+        logout: { id: 'logout', label: 'Log Out', icon: LogOut, run: () => router.post(routes.logout()) },
+    } satisfies Record<string, AppCommand>;
+
+    function item(command: AppCommand, extra: Partial<MenuActionItem> = {}): MenuActionItem {
+        return {
+            type: 'item',
+            id: command.id,
+            label: command.label,
+            icon: command.icon,
+            shortcut: command.shortcut,
+            unavailable: command.unavailable,
+            action: command.run,
+            ...extra,
+        };
+    }
+
+    const menus = computed<MenuDefinition[]>(() => [
+        {
+            id: 'file',
+            label: 'File',
+            items: [
+                item(commands.newConnection),
+                item(commands.newQuery),
+                { type: 'separator' },
+                item(commands.closeTab, { disabled: workspace.activeTab === null }),
+                item(commands.closeAllTabs, { disabled: workspace.tabs.length === 0 }),
+                { type: 'separator' },
+                item(commands.openSettings),
+                { type: 'separator' },
+                item(commands.logout),
+            ],
+        },
+        {
+            id: 'view',
+            label: 'View',
+            items: [
+                item(commands.toggleExplorer, { checked: layout.explorerVisible }),
+                item(commands.toggleOutput, { checked: layout.outputVisible }),
+                item(commands.focusExplorerSearch),
+                { type: 'separator' },
+                { type: 'heading', label: 'Theme' },
+                item(commands.themeLight, { checked: theme.preference.value === 'light', icon: undefined }),
+                item(commands.themeDark, { checked: theme.preference.value === 'dark', icon: undefined }),
+                item(commands.themeSystem, { checked: theme.preference.value === 'system', icon: undefined }),
+            ],
+        },
+        {
+            id: 'objects',
+            label: 'Objects',
+            items: [item(commands.newTable), item(commands.newView), item(commands.newFunction)],
+        },
+        {
+            id: 'tools',
+            label: 'Tools',
+            items: [
+                item(commands.importWizard),
+                item(commands.exportWizard),
+                { type: 'separator' },
+                item(commands.backup),
+                item(commands.restore),
+                { type: 'separator' },
+                item(commands.userManagement),
+            ],
+        },
+        {
+            id: 'window',
+            label: 'Window',
+            items: [
+                item(commands.nextTab, { disabled: workspace.tabs.length < 2 }),
+                item(commands.previousTab, { disabled: workspace.tabs.length < 2 }),
+                ...(workspace.tabs.length > 0 ? [{ type: 'separator' } as const] : []),
+                ...workspace.tabs.map(
+                    (tab): MenuActionItem => ({
+                        type: 'item',
+                        id: `window-tab-${tab.id}`,
+                        label: tab.title,
+                        checked: tab.id === workspace.activeId,
+                        action: () => workspace.activate(tab.id),
+                    }),
+                ),
+            ],
+        },
+        {
+            id: 'help',
+            label: 'Help',
+            items: [item(commands.openWelcome), item(commands.openEngines), item(commands.openShortcuts)],
+        },
+    ]);
+
+    return { commands, menus, item };
+}

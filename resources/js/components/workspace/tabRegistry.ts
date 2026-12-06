@@ -1,0 +1,23 @@
+import { Database, Info, Keyboard, Settings } from 'lucide-vue-next';
+import { type Component, defineAsyncComponent } from 'vue';
+import type { TabKind } from '@/types/workspace';
+
+interface TabKindDefinition {
+    icon: Component;
+    /** Lazily loaded so heavy tab kinds (Monaco editor, data grid) don't bloat the initial bundle. */
+    component: Component;
+}
+
+/**
+ * Maps each tab kind to its view. Adding a new kind = add it to TAB_KINDS and here.
+ */
+export const tabRegistry: Record<TabKind, TabKindDefinition> = {
+    welcome: { icon: Info, component: defineAsyncComponent(() => import('./tabs/WelcomeTab.vue')) },
+    engines: { icon: Database, component: defineAsyncComponent(() => import('./tabs/EnginesTab.vue')) },
+    shortcuts: { icon: Keyboard, component: defineAsyncComponent(() => import('./tabs/ShortcutsTab.vue')) },
+    settings: { icon: Settings, component: defineAsyncComponent(() => import('./tabs/SettingsTab.vue')) },
+};
+
+export function tabIcon(kind: TabKind): Component {
+    return tabRegistry[kind].icon;
+}

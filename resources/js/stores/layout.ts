@@ -1,0 +1,62 @@
+import { defineStore } from 'pinia';
+import { ref, watch } from 'vue';
+
+const STORAGE_KEY = 'dbstudio.layout';
+
+interface LayoutState {
+    explorerVisible: boolean;
+    outputVisible: boolean;
+}
+
+function load(): LayoutState {
+    try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<LayoutState> | null;
+
+        return {
+            explorerVisible: raw?.explorerVisible ?? true,
+            outputVisible: raw?.outputVisible ?? false,
+        };
+    } catch {
+        return { explorerVisible: true, outputVisible: false };
+    }
+}
+
+/**
+ * Visibility of the main panels. Panel sizes are owned by useResizable.
+ */
+export const useLayoutStore = defineStore('layout', () => {
+    const initial = load();
+    const explorerVisible = ref(initial.explorerVisible);
+    const outputVisible = ref(initial.outputVisible);
+    /** Incremented to request focus on the explorer search box. */
+    const explorerSearchFocusRequest = ref(0);
+
+    watch([explorerVisible, outputVisible], () => {
+        localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({ explorerVisible: explorerVisible.value, outputVisible: outputVisible.value }),
+        );
+    });
+
+    function toggleExplorer(): void {
+        explorerVisible.value = !explorerVisible.value;
+    }
+
+    function toggleOutput(): void {
+        outputVisible.value = !outputVisible.value;
+    }
+
+    function focusExplorerSearch(): void {
+        explorerVisible.value = true;
+        explorerSearchFocusRequest.value++;
+    }
+
+    return {
+        explorerVisible,
+        outputVisible,
+        explorerSearchFocusRequest,
+        toggleExplorer,
+        toggleOutput,
+        focusExplorerSearch,
+    };
+});

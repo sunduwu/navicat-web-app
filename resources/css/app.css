@@ -1,0 +1,116 @@
+@import 'tailwindcss';
+
+@source '../views';
+@source '../js';
+
+/* Class-based dark mode toggled by useTheme(). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Design tokens. Components use the semantic utilities (bg-surface, text-fg-muted, …)
+ * so both themes stay consistent and new themes only need new token values.
+ */
+:root {
+    --c-app: #e9ecf1;
+    --c-surface: #ffffff;
+    --c-surface-2: #f5f7fa;
+    --c-surface-3: #eceff4;
+    --c-chrome: #f1f3f7;
+    --c-border: #d4d9e2;
+    --c-border-strong: #b9c0cc;
+    --c-fg: #1d2330;
+    --c-fg-muted: #5b6475;
+    --c-fg-subtle: #8a93a3;
+    --c-accent: #1f6feb;
+    --c-accent-fg: #ffffff;
+    --c-accent-soft: #dbe8fd;
+    --c-hover: #e4e9f1;
+    --c-selected: #d5e3fb;
+    --c-danger: #cf222e;
+    --c-success: #1a7f37;
+    --c-warning: #9a6700;
+    --c-focus: #1f6feb;
+}
+
+.dark {
+    --c-app: #15171c;
+    --c-surface: #1c1f26;
+    --c-surface-2: #21252d;
+    --c-surface-3: #282d36;
+    --c-chrome: #191c22;
+    --c-border: #2f343e;
+    --c-border-strong: #424956;
+    --c-fg: #dfe3ea;
+    --c-fg-muted: #9aa3b2;
+    --c-fg-subtle: #6b7383;
+    --c-accent: #4c8dff;
+    --c-accent-fg: #0b1020;
+    --c-accent-soft: #1d2d4a;
+    --c-hover: #2a2f39;
+    --c-selected: #243556;
+    --c-danger: #ff6b6b;
+    --c-success: #3fb950;
+    --c-warning: #d29922;
+    --c-focus: #4c8dff;
+}
+
+@theme inline {
+    --font-sans: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace;
+
+    --color-app: var(--c-app);
+    --color-surface: var(--c-surface);
+    --color-surface-2: var(--c-surface-2);
+    --color-surface-3: var(--c-surface-3);
+    --color-chrome: var(--c-chrome);
+    --color-line: var(--c-border);
+    --color-line-strong: var(--c-border-strong);
+    --color-fg: var(--c-fg);
+    --color-fg-muted: var(--c-fg-muted);
+    --color-fg-subtle: var(--c-fg-subtle);
+    --color-accent: var(--c-accent);
+    --color-accent-fg: var(--c-accent-fg);
+    --color-accent-soft: var(--c-accent-soft);
+    --color-hover: var(--c-hover);
+    --color-selected: var(--c-selected);
+    --color-danger: var(--c-danger);
+    --color-success: var(--c-success);
+    --color-warning: var(--c-warning);
+    --color-focus: var(--c-focus);
+}
+
+@layer base {
+    html,
+    body,
+    #app {
+        height: 100%;
+    }
+
+    body {
+        @apply bg-app text-fg font-sans text-[13px] leading-snug;
+        overflow: hidden;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--c-focus);
+        outline-offset: -1px;
+    }
+
+    ::selection {
+        background: var(--c-selected);
+    }
+
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--c-border-strong) transparent;
+    }
+}
+
+/* Smooth theme switch without animating on first paint. */
+.theme-transition,
+.theme-transition * {
+    transition:
+        background-color 150ms ease,
+        border-color 150ms ease,
+        color 150ms ease !important;
+}

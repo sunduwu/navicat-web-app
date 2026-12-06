@@ -1,0 +1,23 @@
+{
+    "preset": "laravel",
+    "rules": {
+        "declare_strict_types": true
+    },
+    "exclude": [
+        "bootstrap/cache",
+        "public"
+    ],
+    "notPath": [
+        "config/app.php",
+        "config/auth.php",
+        "config/cache.php",
+        "config/database.php",
+        "config/filesystems.php",
+        "config/logging.php",
+        "config/mail.php",
+        "config/queue.php",
+        "config/services.php",
+        "config/session.php",
+        "bootstrap/providers.php"
+    ]
+}

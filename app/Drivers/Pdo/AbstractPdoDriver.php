@@ -1,0 +1,452 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Drivers\Pdo;
+
+use App\Contracts\Database\DatabaseDriverInterface;
+use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Connection\ConnectionTestResult;
+use App\Data\Database\Metadata\ColumnInfo;
+use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Query\QueryResult;
+use App\Data\Database\Query\ResultColumn;
+use App\Data\Database\Query\TableDataRequest;
+use App\Exceptions\Database\DatabaseConnectionException;
+use App\Exceptions\Database\DatabaseDriverException;
+use App\Exceptions\Database\NotConnectedException;
+use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Database\QueryTimeoutException;
+use PDO;
+use PDOException;
+use PDOStatement;
+use Throwable;
+
+/**
+ * Shared plumbing for PDO-based drivers (MySQL, MariaDB, PostgreSQL, SQLite).
+ *
+ * It owns the PDO handle, statement execution with row limits, value conversion and
+ * error translation. Everything engine-specific — DSN, session setup, timeouts,
+ * read-only enforcement, catalogue queries, error classification, identifier quoting —
+ * is implemented by the concrete driver. Adding a new PDO engine means writing one
+ * subclass; existing drivers are not touched.
+ */
+abstract class AbstractPdoDriver implements DatabaseDriverInterface
+{
+    protected ?PDO $pdo = null;
+
+    protected ?ConnectionConfig $config = null;
+
+    protected ?string $serverVersion = null;
+
+    public function __construct(protected readonly PdoValueConverter $values = new PdoValueConverter) {}
+
+    /**
+     * Open the PDO connection. Implementations must apply connect timeouts and SSL.
+     *
+     * @throws PDOException
+     * @throws DatabaseDriverException
+     */
+    abstract protected function createPdo(ConnectionConfig $config): PDO;
+
+    /**
+     * Map a PDOException raised while connecting to the right connection exception.
+     */
+    abstract protected function classifyConnectError(PDOException $exception): DatabaseConnectionException;
+
+    /**
+     * Run engine session setup after connecting (time zone, encoding, server flavour…).
+     *
+     * @throws PDOException
+     */
+    protected function afterConnect(ConnectionConfig $config): void {}
+
+    /**
+     * Whether the current connection is encrypted (TLS), as reported by the server.
+     */
+    abstract protected function isEncrypted(): bool;
+
+    /**
+     * Apply statement timeout and read-only mode before a user statement.
+     *
+     * @throws PDOException
+     * @throws DatabaseDriverException
+     */
+    abstract protected function beginStatement(QueryOptions $options): void;
+
+    /**
+     * Undo what beginStatement() changed. Must not throw on a healthy connection.
+     *
+     * @param  bool  $succeeded  Whether the statement executed without error.
+     */
+    abstract protected function endStatement(QueryOptions $options, bool $succeeded): void;
+
+    /**
+     * Whether a PDOException raised by a statement means its timeout was hit.
+     */
+    abstract protected function isTimeout(PDOException $exception): bool;
+
+    /**
+     * Whether a PDOException means the connection itself is gone.
+     */
+    abstract protected function isConnectionLost(PDOException $exception): bool;
+
+    /**
+     * Fully qualified, quoted table name for SQL in this engine.
+     */
+    abstract protected function qualifiedTableName(TableReference $table): string;
+
+    public function connect(ConnectionConfig $config): void
+    {
+        $this->disconnect();
+
+        try {
+            $pdo = $this->createPdo($config);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+            $pdo->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, false);
+            $this->pdo = $pdo;
+            $this->config = $config;
+            $this->afterConnect($config);
+        } catch (PDOException $exception) {
+            $this->disconnect();
+
+            throw $this->classifyConnectError($exception);
+        } catch (Throwable $exception) {
+            $this->disconnect();
+
+            throw $exception;
+        }
+    }
+
+    public function disconnect(): void
+    {
+        // Dropping the last reference closes the PDO connection.
+        $this->pdo = null;
+        $this->config = null;
+        $this->serverVersion = null;
+    }
+
+    public function isConnected(): bool
+    {
+        return $this->pdo !== null;
+    }
+
+    public function ping(): bool
+    {
+        if ($this->pdo === null) {
+            return false;
+        }
+
+        try {
+            $this->firstRow('SELECT 1', $this->pdo);
+
+            return true;
+        } catch (PDOException) {
+            return false;
+        }
+    }
+
+    public function testConnection(): ConnectionTestResult
+    {
+        $this->pdo();
+
+        try {
+            $this->firstRow('SELECT 1');
+        } catch (PDOException $exception) {
+            throw $this->classifyConnectError($exception);
+        }
+
+        return ConnectionTestResult::succeeded($this->serverVersion(), $this->isEncrypted());
+    }
+
+    public function serverVersion(): ?string
+    {
+        $this->pdo();
+
+        return $this->serverVersion;
+    }
+
+    public function executeQuery(string $sql, array $bindings = [], ?QueryOptions $options = null): QueryResult
+    {
+        $options ??= new QueryOptions(timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
+        $pdo = $this->pdo();
+        $started = hrtime(true);
+        $succeeded = false;
+
+        try {
+            $this->beginStatement($options);
+            $statement = $pdo->prepare($sql);
+            $this->bind($statement, $bindings);
+            $statement->execute();
+            $result = $this->readResult($statement, $options, $started);
+            $succeeded = true;
+
+            return $result;
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, $options);
+        } finally {
+            $this->safelyEndStatement($options, $succeeded);
+        }
+    }
+
+    public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult
+    {
+        $columns = array_map(static fn (ColumnInfo $column): string => $column->name, $this->getColumns($table));
+
+        if ($columns === []) {
+            throw new QueryExecutionException(sprintf('Table "%s" does not exist or has no columns.', $table->displayName()));
+        }
+
+        $selected = $request->columns ?? $columns;
+
+        foreach ([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy)] as $name) {
+            if (! in_array($name, $columns, true)) {
+                throw new QueryExecutionException(sprintf('Unknown column "%s".', $name));
+            }
+        }
+
+        $from = $this->qualifiedTableName($table);
+        $sql = 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$from;
+
+        if ($request->orderBy !== []) {
+            $sql .= ' ORDER BY '.implode(', ', array_map(
+                fn ($sort): string => $this->quoteIdentifier($sort->column).' '.$sort->direction->sql(),
+                $request->orderBy,
+            ));
+        }
+
+        $sql .= ' LIMIT ? OFFSET ?';
+
+        $options ??= new QueryOptions(maxRows: $request->perPage, timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
+        $page = $this->executeQuery($sql, [$request->perPage, $request->offset()], new QueryOptions(
+            maxRows: min($request->perPage, $options->maxRows),
+            timeoutSeconds: $options->timeoutSeconds,
+            readOnly: $options->readOnly,
+        ));
+
+        if (! $request->withTotal) {
+            return $page;
+        }
+
+        $count = $this->executeQuery('SELECT COUNT(*) FROM '.$from, [], new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
+
+        return new QueryResult(
+            $page->columns,
+            $page->rows,
+            $page->executionTimeMs + $count->executionTimeMs,
+            $page->affectedRows,
+            $page->truncated,
+            is_numeric($count->rows[0][0] ?? null) ? (int) $count->rows[0][0] : null,
+            $page->messages,
+        );
+    }
+
+    public function quoteIdentifier(string $identifier): string
+    {
+        return '"'.str_replace('"', '""', $identifier).'"';
+    }
+
+    /**
+     * The open PDO handle.
+     *
+     * @throws NotConnectedException
+     */
+    protected function pdo(): PDO
+    {
+        return $this->pdo ?? throw new NotConnectedException('The database connection is not open.');
+    }
+
+    /**
+     * Runs a parameterless internal statement and returns its first row (numeric keys),
+     * always closing the cursor (required in MySQL's unbuffered mode).
+     *
+     * @return array<int, mixed>|null
+     */
+    protected function firstRow(string $sql, ?PDO $pdo = null): ?array
+    {
+        $statement = ($pdo ?? $this->pdo())->query($sql);
+
+        if ($statement === false) {
+            return null;
+        }
+
+        try {
+            $row = $statement->fetch(PDO::FETCH_NUM);
+        } finally {
+            $statement->closeCursor();
+        }
+
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Run a catalogue query with bound parameters and return every row (catalogue
+     * results are small and bounded by the object being inspected).
+     *
+     * @param  array<int|string, scalar|null>  $params
+     * @return list<array<string, mixed>>
+     *
+     * @throws DatabaseDriverException
+     */
+    protected function select(string $sql, array $params = []): array
+    {
+        try {
+            $statement = $this->pdo()->prepare($sql);
+            $this->bind($statement, $params);
+            $statement->execute();
+
+            /** @var list<array<string, mixed>> $rows */
+            $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+            $statement->closeCursor();
+
+            return $rows;
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+    }
+
+    /**
+     * @param  array<int|string, scalar|null>  $bindings
+     */
+    protected function bind(PDOStatement $statement, array $bindings): void
+    {
+        foreach ($bindings as $key => $value) {
+            $parameter = is_int($key) ? $key + 1 : (str_starts_with($key, ':') ? $key : ':'.$key);
+            $type = match (true) {
+                is_int($value) => PDO::PARAM_INT,
+                is_bool($value) => PDO::PARAM_BOOL,
+                $value === null => PDO::PARAM_NULL,
+                default => PDO::PARAM_STR,
+            };
+
+            $statement->bindValue($parameter, $value, $type);
+        }
+    }
+
+    /**
+     * Read at most maxRows rows (plus one to detect truncation) without buffering the
+     * rest of the result in PHP.
+     */
+    protected function readResult(PDOStatement $statement, QueryOptions $options, int $startedNs): QueryResult
+    {
+        $columnCount = $statement->columnCount();
+
+        if ($columnCount === 0) {
+            $affected = $statement->rowCount();
+            $statement->closeCursor();
+
+            return QueryResult::affected($affected, $this->elapsedMs($startedNs));
+        }
+
+        $columns = $this->resultColumns($statement, $columnCount);
+        $nativeTypes = array_map(static fn (ResultColumn $column): ?string => $column->nativeType, $columns);
+        $rows = [];
+        $truncated = false;
+
+        while (($row = $statement->fetch(PDO::FETCH_NUM)) !== false) {
+            if (count($rows) >= $options->maxRows) {
+                $truncated = true;
+                break;
+            }
+
+            /** @var list<mixed> $row */
+            $rows[] = $this->values->convertRow($row, $nativeTypes);
+        }
+
+        $statement->closeCursor();
+
+        return new QueryResult($columns, $rows, $this->elapsedMs($startedNs), truncated: $truncated);
+    }
+
+    /**
+     * @return list<ResultColumn>
+     */
+    protected function resultColumns(PDOStatement $statement, int $columnCount): array
+    {
+        $columns = [];
+
+        for ($index = 0; $index < $columnCount; $index++) {
+            $meta = $statement->getColumnMeta($index) ?: [];
+            $name = is_string($meta['name'] ?? null) ? $meta['name'] : 'column_'.($index + 1);
+            $columns[] = new ResultColumn($name, $this->nativeTypeOf($meta));
+        }
+
+        return $columns;
+    }
+
+    /**
+     * @param  array<string, mixed>  $meta
+     */
+    protected function nativeTypeOf(array $meta): ?string
+    {
+        $type = $meta['native_type'] ?? null;
+
+        return is_string($type) && $type !== '' ? strtolower($type) : null;
+    }
+
+    protected function classifyStatementError(PDOException $exception, ?QueryOptions $options): DatabaseDriverException
+    {
+        if ($this->isTimeout($exception)) {
+            $info = $exception->errorInfo;
+
+            return new QueryTimeoutException(
+                $options === null
+                    ? 'The query exceeded its time limit.'
+                    : sprintf('The query exceeded its time limit of %d seconds and was cancelled.', $options->timeoutSeconds),
+                sqlState: is_string($info[0] ?? null) ? $info[0] : null,
+                engineCode: isset($info[1]) && $info[1] !== '' ? (string) $info[1] : null,
+                previous: $exception,
+            );
+        }
+
+        if ($this->isConnectionLost($exception)) {
+            $this->disconnect();
+
+            return new NotConnectedException('The connection to the database server was lost.');
+        }
+
+        $info = $exception->errorInfo;
+
+        return new QueryExecutionException(
+            $this->engineMessage($exception),
+            sqlState: is_string($info[0] ?? null) ? $info[0] : null,
+            engineCode: isset($info[1]) && $info[1] !== '' ? (string) $info[1] : null,
+            previous: $exception,
+        );
+    }
+
+    /**
+     * The engine's own message without PDO's "SQLSTATE[…]" prefix.
+     */
+    protected function engineMessage(PDOException $exception): string
+    {
+        $info = $exception->errorInfo;
+        $message = is_string($info[2] ?? null) && $info[2] !== '' ? $info[2] : $exception->getMessage();
+
+        $message = (string) preg_replace('/^SQLSTATE\[[0-9A-Z]{5}\]:?\s*(\[[^\]]*\]\s*)?([^:]+:\s*\d+\s+)?/', '', $message);
+
+        return trim($message) !== '' ? trim($message) : 'The database server returned an error.';
+    }
+
+    protected function elapsedMs(int $startedNs): float
+    {
+        return round((hrtime(true) - $startedNs) / 1_000_000, 3);
+    }
+
+    private function safelyEndStatement(QueryOptions $options, bool $succeeded): void
+    {
+        if ($this->pdo === null) {
+            return;
+        }
+
+        try {
+            $this->endStatement($options, $succeeded);
+        } catch (Throwable) {
+            // Restoring session state failed: the connection can no longer be trusted
+            // (it might stay read-only or keep a short timeout), so drop it.
+            $this->disconnect();
+        }
+    }
+}

@@ -8,9 +8,9 @@ use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
-use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Database\QueryTimeoutException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 
 /**
@@ -32,7 +32,7 @@ interface QueryExecutorInterface
      * @param  array<int|string, scalar|null>  $bindings
      *
      * @throws QueryExecutionException
-     * @throws ConnectionTimeoutException
+     * @throws QueryTimeoutException when the statement exceeded $options->timeoutSeconds
      * @throws UnsupportedFeatureException
      * @throws NotConnectedException
      */

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { Bell, Unplug } from 'lucide-vue-next';
+import { Bell, PlugZap, Unplug } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { useTheme } from '@/composables/useTheme';
+import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -13,7 +14,10 @@ const messages = useMessagesStore();
 const layout = useLayoutStore();
 const theme = useTheme();
 
+const connectionsStore = useConnectionsStore();
+
 const environment = computed(() => page.props.app.environment);
+const connected = computed(() => connectionsStore.items.filter((profile) => profile.state.status === 'connected'));
 </script>
 
 <template>
@@ -21,9 +25,16 @@ const environment = computed(() => page.props.app.environment);
         class="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-chrome px-2 text-[11.5px] text-fg-muted select-none"
         role="status"
     >
-        <span class="flex items-center gap-1" title="Connections are available from Phase 2">
-            <Unplug class="size-3" />
-            No active connection
+        <span
+            class="flex items-center gap-1"
+            :title="connected.length > 0 ? connected.map((profile) => profile.name).join(', ') : 'Connect from the explorer'"
+            data-testid="status-connections"
+        >
+            <PlugZap v-if="connected.length > 0" class="size-3 text-success" />
+            <Unplug v-else class="size-3" />
+            <template v-if="connected.length === 1">Connected: {{ connected[0]?.name }}</template>
+            <template v-else-if="connected.length > 1">{{ connected.length }} connections active</template>
+            <template v-else>No active connection</template>
         </span>
         <span class="h-3 w-px bg-line" aria-hidden="true" />
         <span>{{ workspace.tabs.length }} {{ workspace.tabs.length === 1 ? 'tab' : 'tabs' }}</span>

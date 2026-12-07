@@ -50,6 +50,15 @@
             "@php artisan config:clear --ansi",
             "@php artisan test"
         ],
+        "test:all": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php artisan config:clear --ansi",
+            "@php -d extension=pdo_pgsql vendor/bin/phpunit"
+        ],
+        "test:integration": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php -d extension=pdo_pgsql vendor/bin/phpunit --testsuite Integration --display-skipped"
+        ],
         "post-autoload-dump": [
             "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
             "@php artisan package:discover --ansi"

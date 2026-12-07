@@ -49,14 +49,39 @@ return [
 
         // Additional CIDRs to block (e.g. the app's own infrastructure subnet).
         'blocked_cidrs' => array_values(array_filter(explode(',', (string) env('DB_CONNECTIONS_BLOCKED_CIDRS', '')))),
+
+        // When non-empty, ONLY these ports may be used (e.g. "3306,5432"); limits the
+        // app's use as a port scanner. Empty = any port 1-65535.
+        'allowed_ports' => array_values(array_map('intval', array_filter(explode(',', (string) env('DB_CONNECTIONS_ALLOWED_PORTS', ''))))),
     ],
 
     /*
     | SQLite files are opened from the server's filesystem, so only files inside these
     | directories may be used. The application's own database is always refused.
+    | Profiles store a path RELATIVE to the first directory, so server paths are never
+    | typed by, or shown to, users.
     */
     'sqlite' => [
         'allowed_paths' => array_values(array_filter(explode(',', (string) env('DB_CONNECTIONS_SQLITE_PATHS', storage_path('app/sqlite'))))),
     ],
+
+    /*
+    | Credentials of saved connections are encrypted with this key (AES-256-GCM).
+    | Defaults to APP_KEY. Set a dedicated key to decouple it from APP_KEY; list old
+    | keys in DB_CREDENTIALS_PREVIOUS_KEYS while rotating.
+    */
+    'credentials' => [
+        'key' => env('DB_CREDENTIALS_KEY') ?: env('APP_KEY'),
+        'previous_keys' => array_values(array_filter(explode(',', (string) env('DB_CREDENTIALS_PREVIOUS_KEYS', '')))),
+    ],
+
+    /*
+    | A "connected" profile stays connected for this many minutes without activity.
+    | PHP opens database connections per request; this is the user-facing session state.
+    */
+    'session_idle_minutes' => (int) env('DB_CONNECTIONS_SESSION_IDLE_MINUTES', 60),
+
+    // Per-user rate limit for test/connect requests (each one opens a network connection).
+    'connect_attempts_per_minute' => (int) env('DB_CONNECTIONS_CONNECT_ATTEMPTS', 20),
 
 ];

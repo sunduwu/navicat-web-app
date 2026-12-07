@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Presenters;
+
+use App\Data\Database\Connection\ConnectionTestResult;
+use App\Models\ConnectionProfile;
+use App\Models\User;
+use App\Services\Database\DatabaseConnectionRegistry;
+
+/**
+ * The ONLY shape in which saved connections leave the server (API and Inertia props).
+ *
+ * Built from an explicit allow-list of fields: the password, its ciphertext and any
+ * server path never appear; "hasPassword" tells the UI whether one is saved.
+ */
+final class ConnectionProfilePresenter
+{
+    public function __construct(private readonly DatabaseConnectionRegistry $registry) {}
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function present(User $user, ConnectionProfile $profile): array
+    {
+        return [
+            'id' => $profile->id,
+            'name' => $profile->name,
+            'color' => $profile->color,
+            'folder' => $profile->folder,
+            'type' => $profile->type->value,
+            'engineLabel' => $profile->type->label(),
+            'host' => $profile->host,
+            'port' => $profile->port,
+            'effectivePort' => $profile->type->isFileBased() ? null : ($profile->port ?? $profile->type->defaultPort()),
+            'username' => $profile->username,
+            'database' => $profile->database,
+            'filePath' => $profile->file_path,
+            'sslMode' => $profile->ssl_mode->value,
+            'connectTimeout' => $profile->connect_timeout,
+            'queryTimeout' => $profile->query_timeout,
+            'hasPassword' => $profile->hasPassword(),
+            'state' => $this->registry->state($user->id, $profile)->toArray(),
+            'lastError' => $profile->last_error_code === null ? null : [
+                'code' => $profile->last_error_code,
+                'message' => $profile->last_error,
+            ],
+            'serverVersion' => $profile->server_version,
+            'lastConnectedAt' => $profile->last_connected_at?->toAtomString(),
+            'lastTestedAt' => $profile->last_tested_at?->toAtomString(),
+            'createdAt' => $profile->created_at->toAtomString(),
+            'updatedAt' => $profile->updated_at->toAtomString(),
+        ];
+    }
+
+    /**
+     * @param  iterable<ConnectionProfile>  $profiles
+     * @return list<array<string, mixed>>
+     */
+    public function collection(User $user, iterable $profiles): array
+    {
+        $result = [];
+
+        foreach ($profiles as $profile) {
+            $result[] = $this->present($user, $profile);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array{success: bool, message: string, errorCode: string|null, serverVersion: string|null, latencyMs: float|null, encrypted: bool}
+     */
+    public function testResult(ConnectionTestResult $result): array
+    {
+        return [
+            'success' => $result->success,
+            'message' => $result->message,
+            'errorCode' => $result->errorCode,
+            'serverVersion' => $result->serverVersion,
+            'latencyMs' => $result->latencyMs,
+            'encrypted' => $result->encrypted,
+        ];
+    }
+}

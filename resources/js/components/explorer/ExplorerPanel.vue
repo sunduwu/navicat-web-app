@@ -1,49 +1,112 @@
 <script setup lang="ts">
-import { router } from '@inertiajs/vue3';
-import { Cable, ListCollapse, Plus, RefreshCw, Search, X } from 'lucide-vue-next';
+import { usePage } from '@inertiajs/vue3';
+import {
+    Cable,
+    CopyPlus,
+    ListCollapse,
+    Pencil,
+    Plug,
+    PlugZap,
+    Plus,
+    RefreshCw,
+    RotateCw,
+    Search,
+    Trash2,
+    Unplug,
+    X,
+} from 'lucide-vue-next';
 import { computed, nextTick, ref, toRef, watch } from 'vue';
+import ConfirmDeleteConnectionDialog from '@/components/dialogs/ConfirmDeleteConnectionDialog.vue';
+import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue';
 import EngineStatusList from '@/components/explorer/EngineStatusList.vue';
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue';
 import { useAppCommands } from '@/composables/useAppCommands';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useExplorerTree } from '@/composables/useExplorerTree';
+import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
-import type { ConnectionSummary, DatabaseEngine } from '@/types';
+import type { ConnectionProfile, DatabaseEngine } from '@/types';
 import type { ExplorerNode } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
 
 const props = defineProps<{
-    connections: ConnectionSummary[];
+    connections: ConnectionProfile[];
     engines: DatabaseEngine[];
 }>();
 
+const page = usePage();
 const layout = useLayoutStore();
 const messages = useMessagesStore();
+const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
+
+const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
 
 const searchInput = ref<HTMLInputElement | null>(null);
 const selectedId = ref<string | null>(null);
 const refreshing = ref(false);
 
+watch(
+    () => props.connections,
+    (connections) => store.hydrate(connections),
+    { immediate: true },
+);
+
+const nodeId = (profile: ConnectionProfile): string => `conn:${profile.id}`;
+const profileOf = (node: ExplorerNode): ConnectionProfile | undefined =>
+    node.kind === 'connection' ? store.byId(Number(node.id.slice('conn:'.length))) : undefined;
+
+function describe(profile: ConnectionProfile): string {
+    const target = profile.filePath ?? `${profile.host}:${profile.effectivePort ?? ''}${profile.database ? `/${profile.database}` : ''}`;
+    const status = profile.state.status === 'connected'
+        ? `Connected${profile.state.serverVersion ? ` — ${profile.state.serverVersion}` : ''}`
+        : profile.lastError
+          ? `Last error: ${profile.lastError.message ?? profile.lastError.code}`
+          : 'Not connected';
+
+    return `${profile.engineLabel} · ${target}\n${status}`;
+}
+
 const roots = computed<ExplorerNode[]>(() =>
-    props.connections.map((connection) => ({
-        id: `conn:${connection.id}`,
-        label: connection.name,
+    store.sorted.map((profile) => ({
+        id: nodeId(profile),
+        label: profile.name,
         kind: 'connection',
         expandable: true,
-        engine: connection.type,
-        color: connection.color,
+        engine: profile.type,
+        color: profile.color,
+        detail: profile.folder ?? undefined,
+        title: describe(profile),
+        status: store.busy[profile.id]
+            ? 'busy'
+            : profile.state.status === 'connected'
+              ? 'connected'
+              : profile.lastError
+                ? 'error'
+                : 'disconnected',
     })),
 );
 
 /**
- * Metadata loading is wired to the API in Phase 3. Until then expanding a node
- * reports that honestly instead of showing invented objects.
+ * Expanding a connection connects to it (real server round-trip). Browsing databases
+ * and objects is wired to the API in Phase 3; until then the node reports that.
  */
-async function loadChildren(): Promise<ExplorerNode[]> {
-    throw new Error('Browsing database objects is available in Phase 3.');
+async function loadChildren(node: ExplorerNode): Promise<ExplorerNode[]> {
+    const profile = profileOf(node);
+
+    if (profile && profile.state.status !== 'connected') {
+        const connected = await store.connect(profile.id);
+
+        if (!connected) {
+            throw new Error(store.byId(profile.id)?.lastError?.message ?? 'Could not connect.');
+        }
+    }
+
+    messages.push('info', 'Browsing databases and objects is available in Phase 3.');
+
+    return [];
 }
 
 const tree = useExplorerTree(toRef(() => roots.value), loadChildren);
@@ -57,35 +120,59 @@ watch(
     },
 );
 
-function refresh(): void {
+async function refresh(): Promise<void> {
     refreshing.value = true;
-    router.reload({
-        only: ['connections', 'engines'],
-        onSuccess: () => messages.push('info', 'Explorer refreshed.'),
-        onError: () => messages.push('error', 'Could not refresh the explorer.'),
-        onFinish: () => (refreshing.value = false),
-    });
+
+    try {
+        await store.refresh();
+        messages.push('info', 'Connections refreshed.');
+    } catch {
+        messages.push('error', 'Could not refresh the connections.');
+    } finally {
+        refreshing.value = false;
+    }
+}
+
+function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
+    const busy = store.busy[profile.id] !== undefined;
+    const connected = profile.state.status === 'connected';
+    const manageHint = canManage.value ? undefined : 'Requires the “Manage connections” permission';
+
+    return [
+        connected
+            ? { type: 'item', id: 'conn-disconnect', label: 'Disconnect', icon: Unplug, disabled: busy, action: () => void store.disconnect(profile.id) }
+            : { type: 'item', id: 'conn-connect', label: 'Connect', icon: Plug, disabled: busy, action: () => void store.connect(profile.id) },
+        { type: 'item', id: 'conn-reconnect', label: 'Reconnect', icon: RotateCw, disabled: busy, action: () => void store.reconnect(profile.id) },
+        { type: 'item', id: 'conn-test', label: 'Test Connection', icon: PlugZap, disabled: busy, action: () => void store.test(profile.id) },
+        { type: 'separator' },
+        { type: 'item', id: 'conn-edit', label: 'Edit Connection…', icon: Pencil, unavailable: manageHint, disabled: busy, action: () => store.openEdit(profile.id) },
+        { type: 'item', id: 'conn-duplicate', label: 'Duplicate', icon: CopyPlus, unavailable: manageHint, disabled: busy, action: () => void store.duplicate(profile.id) },
+        { type: 'item', id: 'conn-delete', label: 'Delete', icon: Trash2, danger: true, unavailable: manageHint, disabled: busy, action: () => (store.pendingDelete = profile) },
+    ];
 }
 
 function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
-    const entries: MenuEntry[] = [
-        {
-            type: 'item',
-            id: 'node-refresh',
-            label: 'Refresh',
-            icon: RefreshCw,
-            action: () => void tree.refresh(node),
-        },
-    ];
+    const profile = profileOf(node);
 
-    contextMenu.show(event, entries);
+    if (profile) {
+        contextMenu.show(event, connectionMenu(profile));
+        return;
+    }
+
+    contextMenu.show(event, [
+        { type: 'item', id: 'node-refresh', label: 'Refresh', icon: RefreshCw, action: () => void tree.refresh(node) },
+    ]);
 }
 
 function onBackgroundContextMenu(event: MouseEvent): void {
+    if (event.defaultPrevented) {
+        return;
+    }
+
     contextMenu.show(event, [
         item(commands.newConnection),
         { type: 'separator' },
-        { type: 'item', id: 'explorer-refresh', label: 'Refresh', icon: RefreshCw, action: refresh },
+        { type: 'item', id: 'explorer-refresh', label: 'Refresh', icon: RefreshCw, action: () => void refresh() },
         { type: 'item', id: 'explorer-collapse', label: 'Collapse All', icon: ListCollapse, action: tree.collapseAll },
     ]);
 }
@@ -104,10 +191,12 @@ function onOpen(node: ExplorerNode): void {
             <div class="ml-auto flex items-center">
                 <button
                     type="button"
-                    disabled
-                    class="grid size-6 place-items-center rounded text-fg-muted disabled:cursor-not-allowed disabled:opacity-40"
-                    :title="`New Connection — ${commands.newConnection.unavailable}`"
-                    aria-label="New connection (not yet available)"
+                    class="grid size-6 place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                    :disabled="!canManage"
+                    :title="canManage ? 'New Connection' : `New Connection — ${commands.newConnection.unavailable}`"
+                    aria-label="New connection"
+                    data-testid="new-connection"
+                    @click="store.openCreate()"
                 >
                     <Plus class="size-3.5" />
                 </button>
@@ -167,23 +256,36 @@ function onOpen(node: ExplorerNode): void {
                 @expand="tree.expand($event)"
                 @collapse="tree.collapse($event)"
                 @open="onOpen"
-                @contextmenu="onTreeContextMenu"
+                @contextmenu="(event, node) => (event.preventDefault(), onTreeContextMenu(event, node))"
             />
 
-            <p v-else-if="tree.query.value && connections.length > 0" class="px-3 py-4 text-center text-[12px] text-fg-subtle">
+            <p v-else-if="tree.query.value && store.items.length > 0" class="px-3 py-4 text-center text-[12px] text-fg-subtle">
                 No loaded objects match “{{ tree.query.value }}”.
             </p>
 
             <div v-else class="flex flex-col items-center gap-2 px-4 py-8 text-center" data-testid="explorer-empty">
                 <Cable class="size-8 text-fg-subtle" :stroke-width="1.25" />
                 <p class="text-[12.5px] font-medium">No connections yet</p>
-                <p class="text-[12px] leading-relaxed text-fg-muted">
-                    Saved database connections will appear here. Connection management is
-                    <span class="font-medium">available in Phase 2</span>.
+                <p v-if="canManage" class="text-[12px] leading-relaxed text-fg-muted">
+                    Add a MySQL, MariaDB, PostgreSQL or SQLite connection to get started.
                 </p>
+                <p v-else class="text-[12px] leading-relaxed text-fg-muted">
+                    Your role cannot create connections. Ask an administrator for access.
+                </p>
+                <button
+                    v-if="canManage"
+                    type="button"
+                    class="mt-1 flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg hover:opacity-90"
+                    @click="store.openCreate()"
+                >
+                    <Plus class="size-3.5" /> New Connection
+                </button>
             </div>
         </div>
 
         <EngineStatusList :engines="engines" />
+
+        <ConnectionDialog :engines="engines" />
+        <ConfirmDeleteConnectionDialog />
     </aside>
 </template>

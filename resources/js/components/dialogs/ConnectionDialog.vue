@@ -1,0 +1,440 @@
+<script setup lang="ts">
+import { CircleCheck, CircleX, LoaderCircle, PlugZap, X } from 'lucide-vue-next';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { connectionsApi } from '@/services/connections';
+import { ApiError } from '@/services/http';
+import { useConnectionsStore } from '@/stores/connections';
+import type { ConnectionProfile, ConnectionSettingsPayload, ConnectionTestResult, DatabaseEngine, SslModeValue } from '@/types';
+
+const props = defineProps<{
+    engines: DatabaseEngine[];
+}>();
+
+const store = useConnectionsStore();
+
+const COLORS = ['#1f6feb', '#1a7f37', '#9a6700', '#cf222e', '#8250df', '#0a7ea4', '#6e7781'];
+
+interface FormState {
+    name: string;
+    color: string | null;
+    folder: string;
+    type: string;
+    host: string;
+    port: string;
+    username: string;
+    password: string;
+    clearPassword: boolean;
+    database: string;
+    filePath: string;
+    sslMode: SslModeValue;
+    connectTimeout: string;
+    queryTimeout: string;
+}
+
+const form = reactive<FormState>(blankForm());
+const errors = ref<Record<string, string>>({});
+const generalError = ref<string | null>(null);
+const saving = ref(false);
+const testing = ref(false);
+const testResult = ref<ConnectionTestResult | null>(null);
+const nameInput = ref<HTMLInputElement | null>(null);
+
+const editing = computed<ConnectionProfile | null>(() => store.dialog.profile);
+const engine = computed(() => props.engines.find((candidate) => candidate.type === form.type));
+const fileBased = computed(() => engine.value?.fileBased ?? false);
+const availableEngines = computed(() => props.engines.filter((candidate) => candidate.available));
+const unavailableEngines = computed(() => props.engines.filter((candidate) => !candidate.available));
+
+const sslModes = computed<{ value: SslModeValue; label: string }[]>(() => {
+    if (fileBased.value) {
+        return [{ value: 'disable', label: 'Not applicable' }];
+    }
+
+    const modes: { value: SslModeValue; label: string }[] = [
+        { value: 'prefer', label: 'Prefer (use TLS when the server offers it)' },
+        { value: 'disable', label: 'Disable' },
+    ];
+
+    if (form.type === 'pgsql') {
+        modes.push({ value: 'require', label: 'Require (encrypt, no certificate check)' });
+    }
+
+    return modes;
+});
+
+function blankForm(): FormState {
+    return {
+        name: '',
+        color: null,
+        folder: '',
+        type: '',
+        host: 'localhost',
+        port: '',
+        username: '',
+        password: '',
+        clearPassword: false,
+        database: '',
+        filePath: '',
+        sslMode: 'prefer',
+        connectTimeout: '10',
+        queryTimeout: '30',
+    };
+}
+
+function fill(profile: ConnectionProfile | null): void {
+    Object.assign(form, blankForm());
+    errors.value = {};
+    generalError.value = null;
+    testResult.value = null;
+
+    if (profile === null) {
+        form.type = availableEngines.value[0]?.type ?? '';
+        return;
+    }
+
+    Object.assign(form, {
+        name: profile.name,
+        color: profile.color,
+        folder: profile.folder ?? '',
+        type: profile.type,
+        host: profile.host ?? '',
+        port: profile.port === null ? '' : String(profile.port),
+        username: profile.username ?? '',
+        database: profile.database ?? '',
+        filePath: profile.filePath ?? '',
+        sslMode: profile.sslMode,
+        connectTimeout: String(profile.connectTimeout),
+        queryTimeout: String(profile.queryTimeout),
+    });
+}
+
+watch(
+    () => store.dialog.open,
+    async (open) => {
+        if (open) {
+            fill(store.dialog.profile);
+            await nextTick();
+            nameInput.value?.focus();
+        } else {
+            // Do not keep a typed password in memory after closing.
+            form.password = '';
+        }
+    },
+    { immediate: true },
+);
+
+watch(
+    () => form.type,
+    () => {
+        if (!sslModes.value.some((mode) => mode.value === form.sslMode)) {
+            form.sslMode = sslModes.value[0]?.value ?? 'disable';
+        }
+
+        testResult.value = null;
+    },
+);
+
+const toInt = (value: string): number | null => (value.trim() === '' ? null : Number.parseInt(value, 10));
+
+function payload(forTest: boolean): ConnectionSettingsPayload {
+    const settings: ConnectionSettingsPayload = fileBased.value
+        ? { type: form.type, file_path: form.filePath.trim(), ssl_mode: 'disable' }
+        : {
+              type: form.type,
+              host: form.host.trim(),
+              port: toInt(form.port),
+              username: form.username.trim(),
+              // Sent untrimmed; empty means "keep the saved password" when editing.
+              password: form.password === '' ? null : form.password,
+              database: form.database.trim() === '' ? null : form.database.trim(),
+              ssl_mode: form.sslMode,
+          };
+
+    settings.connect_timeout = toInt(form.connectTimeout);
+    settings.query_timeout = toInt(form.queryTimeout);
+
+    if (forTest) {
+        settings.connection_id = editing.value?.id ?? null;
+        return settings;
+    }
+
+    return {
+        ...settings,
+        name: form.name.trim(),
+        color: form.color,
+        folder: form.folder.trim() === '' ? null : form.folder.trim(),
+        clear_password: !fileBased.value && form.clearPassword && form.password === '',
+    };
+}
+
+function applyError(error: unknown): void {
+    if (error instanceof ApiError && error.code === 'validation_failed') {
+        errors.value = Object.fromEntries(Object.entries(error.fieldErrors).map(([field, list]) => [field, list[0] ?? '']));
+        generalError.value = null;
+    } else {
+        generalError.value = error instanceof ApiError ? error.message : 'Unexpected error.';
+    }
+}
+
+async function test(): Promise<void> {
+    testing.value = true;
+    testResult.value = null;
+    errors.value = {};
+    generalError.value = null;
+
+    try {
+        testResult.value = await connectionsApi.testSettings(payload(true));
+    } catch (error) {
+        applyError(error);
+    } finally {
+        testing.value = false;
+    }
+}
+
+async function save(): Promise<void> {
+    saving.value = true;
+    errors.value = {};
+    generalError.value = null;
+
+    try {
+        await store.save(payload(false), editing.value?.id ?? null);
+        store.closeDialog();
+    } catch (error) {
+        applyError(error);
+    } finally {
+        saving.value = false;
+    }
+}
+
+const fieldError = (field: string): string | undefined => errors.value[field];
+const inputClass =
+    'h-7 w-full rounded border border-line bg-surface px-2 text-[12.5px] focus:border-accent focus:outline-none disabled:opacity-60';
+</script>
+
+<template>
+    <div
+        v-if="store.dialog.open"
+        class="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+        @keydown.escape="store.closeDialog()"
+        @mousedown.self="store.closeDialog()"
+    >
+        <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="connection-dialog-title"
+            class="flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-md border border-line-strong bg-surface-2 shadow-2xl"
+            novalidate
+            @submit.prevent="save"
+        >
+            <header class="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-chrome px-3">
+                <PlugZap class="size-4 text-accent" />
+                <h2 id="connection-dialog-title" class="text-[13px] font-semibold">
+                    {{ editing ? `Edit Connection — ${editing.name}` : 'New Connection' }}
+                </h2>
+                <button
+                    type="button"
+                    class="ml-auto grid size-6 place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"
+                    aria-label="Close"
+                    @click="store.closeDialog()"
+                >
+                    <X class="size-4" />
+                </button>
+            </header>
+
+            <div class="min-h-0 flex-1 space-y-4 overflow-auto p-4 text-[12.5px]">
+                <section class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2">
+                    <label for="cd-type" class="text-fg-muted">Database type</label>
+                    <div>
+                        <select id="cd-type" v-model="form.type" :class="inputClass">
+                            <option v-for="option in availableEngines" :key="option.type" :value="option.type">
+                                {{ option.label }}
+                            </option>
+                            <optgroup v-if="unavailableEngines.length > 0" label="Not available">
+                                <option v-for="option in unavailableEngines" :key="option.type" :value="option.type" disabled>
+                                    {{ option.label }} —
+                                    {{ option.driverRegistered ? `PHP extension ${option.requiredExtension} missing` : `Phase ${option.plannedPhase}` }}
+                                </option>
+                            </optgroup>
+                        </select>
+                        <p v-if="fieldError('type')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('type') }}</p>
+                    </div>
+
+                    <label for="cd-name" class="text-fg-muted">Connection name</label>
+                    <div>
+                        <input id="cd-name" ref="nameInput" v-model="form.name" :class="inputClass" maxlength="100" autocomplete="off" required />
+                        <p v-if="fieldError('name')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('name') }}</p>
+                    </div>
+
+                    <span class="text-fg-muted">Colour</span>
+                    <div class="flex items-center gap-1.5" role="radiogroup" aria-label="Colour">
+                        <button
+                            type="button"
+                            class="grid size-5 place-items-center rounded-full border border-line text-[10px] text-fg-subtle"
+                            :class="form.color === null ? 'ring-2 ring-accent' : ''"
+                            role="radio"
+                            :aria-checked="form.color === null"
+                            aria-label="No colour"
+                            @click="form.color = null"
+                        >
+                            ∅
+                        </button>
+                        <button
+                            v-for="color in COLORS"
+                            :key="color"
+                            type="button"
+                            class="size-5 rounded-full border border-black/10"
+                            :class="form.color === color ? 'ring-2 ring-accent ring-offset-1 ring-offset-surface-2' : ''"
+                            :style="{ backgroundColor: color }"
+                            role="radio"
+                            :aria-checked="form.color === color"
+                            :aria-label="`Colour ${color}`"
+                            @click="form.color = color"
+                        />
+                    </div>
+
+                    <label for="cd-folder" class="text-fg-muted">Folder</label>
+                    <div>
+                        <input id="cd-folder" v-model="form.folder" :class="inputClass" maxlength="100" placeholder="Optional, e.g. Production" />
+                        <p v-if="fieldError('folder')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('folder') }}</p>
+                    </div>
+                </section>
+
+                <section v-if="fileBased" class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2 border-t border-line pt-4">
+                    <label for="cd-file" class="text-fg-muted">Database file</label>
+                    <div>
+                        <input id="cd-file" v-model="form.filePath" :class="inputClass" placeholder="e.g. reports/sales.sqlite" autocomplete="off" />
+                        <p v-if="fieldError('file_path')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('file_path') }}</p>
+                        <p v-else class="mt-1 text-[11.5px] text-fg-subtle">
+                            Path relative to the server's SQLite directory. The file must already exist.
+                        </p>
+                    </div>
+                </section>
+
+                <section v-else class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2 border-t border-line pt-4">
+                    <label for="cd-host" class="text-fg-muted">Host</label>
+                    <div class="flex gap-2">
+                        <div class="flex-1">
+                            <input id="cd-host" v-model="form.host" :class="inputClass" autocomplete="off" spellcheck="false" />
+                            <p v-if="fieldError('host')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('host') }}</p>
+                        </div>
+                        <div class="w-24">
+                            <label for="cd-port" class="sr-only">Port</label>
+                            <input
+                                id="cd-port"
+                                v-model="form.port"
+                                :class="inputClass"
+                                inputmode="numeric"
+                                :placeholder="engine?.defaultPort ? String(engine.defaultPort) : 'Port'"
+                            />
+                            <p v-if="fieldError('port')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('port') }}</p>
+                        </div>
+                    </div>
+
+                    <label for="cd-user" class="text-fg-muted">Username</label>
+                    <div>
+                        <input id="cd-user" v-model="form.username" :class="inputClass" autocomplete="off" spellcheck="false" />
+                        <p v-if="fieldError('username')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('username') }}</p>
+                    </div>
+
+                    <label for="cd-password" class="text-fg-muted">Password</label>
+                    <div>
+                        <input
+                            id="cd-password"
+                            v-model="form.password"
+                            type="password"
+                            :class="inputClass"
+                            autocomplete="new-password"
+                            :placeholder="editing?.hasPassword ? '•••••• saved — leave blank to keep' : ''"
+                            :disabled="form.clearPassword"
+                        />
+                        <p v-if="fieldError('password')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('password') }}</p>
+                        <label v-if="editing?.hasPassword" class="mt-1 flex items-center gap-1.5 text-[11.5px] text-fg-muted">
+                            <input v-model="form.clearPassword" type="checkbox" />
+                            Remove the saved password
+                        </label>
+                    </div>
+
+                    <label for="cd-database" class="text-fg-muted">Default database</label>
+                    <div>
+                        <input id="cd-database" v-model="form.database" :class="inputClass" autocomplete="off" spellcheck="false" placeholder="Optional" />
+                        <p v-if="fieldError('database')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('database') }}</p>
+                    </div>
+
+                    <label for="cd-ssl" class="text-fg-muted">SSL / TLS</label>
+                    <div>
+                        <select id="cd-ssl" v-model="form.sslMode" :class="inputClass">
+                            <option v-for="mode in sslModes" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+                        </select>
+                        <p v-if="fieldError('ssl_mode')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('ssl_mode') }}</p>
+                        <p v-else class="mt-1 text-[11.5px] text-fg-subtle">
+                            Certificate verification and SSH tunnels arrive in Phase 8.
+                        </p>
+                    </div>
+                </section>
+
+                <section class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2 border-t border-line pt-4">
+                    <label for="cd-ct" class="text-fg-muted">Connect timeout</label>
+                    <div class="flex items-center gap-2">
+                        <input id="cd-ct" v-model="form.connectTimeout" :class="inputClass" class="!w-20" inputmode="numeric" />
+                        <span class="text-fg-subtle">seconds</span>
+                        <p v-if="fieldError('connect_timeout')" class="text-[11.5px] text-danger">{{ fieldError('connect_timeout') }}</p>
+                    </div>
+                    <label for="cd-qt" class="text-fg-muted">Query timeout</label>
+                    <div class="flex items-center gap-2">
+                        <input id="cd-qt" v-model="form.queryTimeout" :class="inputClass" class="!w-20" inputmode="numeric" />
+                        <span class="text-fg-subtle">seconds</span>
+                        <p v-if="fieldError('query_timeout')" class="text-[11.5px] text-danger">{{ fieldError('query_timeout') }}</p>
+                    </div>
+                </section>
+
+                <div
+                    v-if="testResult"
+                    role="status"
+                    class="flex items-start gap-2 rounded border px-3 py-2"
+                    :class="testResult.success ? 'border-success/40 bg-success/10' : 'border-danger/40 bg-danger/10'"
+                    data-testid="connection-test-result"
+                >
+                    <CircleCheck v-if="testResult.success" class="mt-0.5 size-4 shrink-0 text-success" />
+                    <CircleX v-else class="mt-0.5 size-4 shrink-0 text-danger" />
+                    <div>
+                        <p class="font-medium">{{ testResult.success ? 'Connection successful' : 'Connection failed' }}</p>
+                        <p class="text-fg-muted">
+                            <template v-if="testResult.success">
+                                {{ testResult.serverVersion }} · {{ testResult.latencyMs }} ms ·
+                                {{ testResult.encrypted ? 'encrypted (TLS)' : 'not encrypted' }}
+                            </template>
+                            <template v-else>{{ testResult.message }}</template>
+                        </p>
+                    </div>
+                </div>
+
+                <p v-if="generalError" role="alert" class="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-danger">
+                    {{ generalError }}
+                </p>
+            </div>
+
+            <footer class="flex shrink-0 items-center gap-2 border-t border-line bg-chrome px-3 py-2">
+                <button
+                    type="button"
+                    class="flex h-7 items-center gap-1.5 rounded border border-line bg-surface px-3 hover:bg-hover disabled:opacity-50"
+                    :disabled="testing || saving || !form.type"
+                    @click="test"
+                >
+                    <LoaderCircle v-if="testing" class="size-3.5 animate-spin" />
+                    Test Connection
+                </button>
+                <button type="button" class="ml-auto h-7 rounded border border-line bg-surface px-3 hover:bg-hover" @click="store.closeDialog()">
+                    Cancel
+                </button>
+                <button
+                    type="submit"
+                    class="flex h-7 items-center gap-1.5 rounded bg-accent px-4 font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                    :disabled="saving || !form.type"
+                >
+                    <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
+                    Save
+                </button>
+            </footer>
+        </form>
+    </div>
+</template>

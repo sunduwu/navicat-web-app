@@ -96,9 +96,15 @@ extension is loaded.
 - Optional abilities (cancellation, EXPLAIN, DDL generation, backup) come as separate
   interfaces the driver may also implement. Never add them to `DatabaseDriverInterface`.
 
-## Known limitations of the foundation
+## Implemented drivers (Phase 2)
+`MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver` and
+`SQLite\SqliteDriver`, all built on `Pdo\AbstractPdoDriver`. Each one has a
+real-server contract test in `tests/Integration/Drivers/` (extend
+`DriverIntegrationTestCase`, or `NetworkDriverIntegrationTestCase` for server
+engines). See `docs/phase-2-database-connectivity.md` for engine notes and limitations.
+
+## Known limitations
 - SSH tunnels are rejected with "planned for Phase 8"; there is no tunnel provider yet.
-- Saved connection profiles and credential encryption arrive in Phase 2, so
-  `ConnectionConfig` objects are not yet built from the database.
 - The manager does not check *who* may use a connection. Callers must authorize the
-  saved profile with a Policy first.
+  saved profile with `ConnectionProfilePolicy` first. `ConnectionProfileService` and
+  `DatabaseMetadataService` are the entry points that do this correctly.

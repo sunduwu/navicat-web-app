@@ -17,6 +17,7 @@ use App\Exceptions\Database\AuthenticationFailedException;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionNotAllowedException;
 use App\Exceptions\Database\DriverNotRegisteredException;
+use App\Exceptions\Database\DriverUnavailableException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use App\Services\Database\ConnectionPolicy;
 use App\Services\Database\DatabaseConnectionManager;
@@ -28,11 +29,15 @@ use Psr\Log\NullLogger;
 use RuntimeException;
 use Tests\Fixtures\Drivers\FakeDriver;
 use Tests\Fixtures\Drivers\FakeMySqlDriver;
+use Tests\Fixtures\System\CallbackExtensionInspector;
 use Tests\TestCase;
 
 class DatabaseConnectionManagerTest extends TestCase
 {
     private float $now = 1000.0;
+
+    /** @var list<string> Extensions the inspector reports as missing. */
+    private array $missingExtensions = [];
 
     protected function setUp(): void
     {
@@ -61,6 +66,7 @@ class DatabaseConnectionManagerTest extends TestCase
 
         return new DatabaseConnectionManager(
             $registry,
+            new CallbackExtensionInspector(fn (string $extension): bool => ! in_array($extension, $this->missingExtensions, true)),
             new ConnectionPolicy($resolver, ['allow_loopback' => false, 'allow_private' => true], []),
             $this->app->make(Dispatcher::class),
             new ErrorMessageSanitizer,
@@ -202,6 +208,20 @@ class DatabaseConnectionManagerTest extends TestCase
 
         $this->expectException(UnsupportedFeatureException::class);
         $this->manager()->connection(new ConnectionConfig('x', DatabaseType::MySQL, host: 'db.example.com', ssh: new SshTunnelConfig('b', 22, 'u')));
+    }
+
+    public function test_engine_with_missing_php_extension_is_rejected_before_driver_io(): void
+    {
+        $this->missingExtensions = ['pdo_mysql'];
+
+        try {
+            $this->manager()->connection($this->config());
+            $this->fail('Expected an exception.');
+        } catch (DriverUnavailableException $exception) {
+            $this->assertSame('driver_unavailable', $exception->errorCode());
+            $this->assertStringContainsString('pdo_mysql', $exception->getMessage());
+            $this->assertSame([], FakeDriver::$log);
+        }
     }
 
     public function test_test_uses_a_throwaway_connection_and_reports_latency(): void

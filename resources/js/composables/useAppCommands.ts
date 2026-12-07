@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/vue3';
+import { router, usePage } from '@inertiajs/vue3';
 import {
     ArchiveRestore,
     Braces,
@@ -25,6 +25,7 @@ import {
 } from 'lucide-vue-next';
 import { computed, type Component } from 'vue';
 import { useTheme } from '@/composables/useTheme';
+import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { MenuActionItem, MenuDefinition } from '@/types/menu';
@@ -63,10 +64,19 @@ const phase = (n: number): string => `Available in Phase ${n}`;
 export function useAppCommands() {
     const workspace = useWorkspaceStore();
     const layout = useLayoutStore();
+    const connections = useConnectionsStore();
     const theme = useTheme();
+    const page = usePage();
+    const canManageConnections = page.props.auth?.permissions?.includes('connections.manage') ?? false;
 
     const commands = {
-        newConnection: { id: 'new-connection', label: 'New Connection…', icon: Cable, unavailable: phase(2) },
+        newConnection: {
+            id: 'new-connection',
+            label: 'New Connection…',
+            icon: Cable,
+            unavailable: canManageConnections ? undefined : 'Requires the “Manage connections” permission',
+            run: canManageConnections ? () => connections.openCreate() : undefined,
+        } as AppCommand,
         newQuery: { id: 'new-query', label: 'New Query', icon: SquareTerminal, unavailable: phase(4) },
         newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: phase(6) },
         newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: phase(6) },

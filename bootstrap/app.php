@@ -2,15 +2,32 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\Database\DatabaseDriverException;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
+
+$isApi = static fn (Request $request): bool => $request->is('api/*');
+
+$apiError = static fn (string $code, string $message, int $status, array $headers = []): JsonResponse => response()->json(
+    ['error' => ['code' => $code, 'message' => $message]],
+    $status,
+    $headers,
+);
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -18,9 +35,18 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
         then: function (): void {
+            // The SPA's JSON API uses the session (web group: cookies + CSRF), never tokens.
+            Route::middleware('web')->prefix('api')->group(base_path('routes/api.php'));
+
             // Coarse per-IP limit on the login endpoint, in addition to the per-account
             // limiter inside LoginRequest.
             RateLimiter::for('login', fn (Request $request): Limit => Limit::perMinute(20)->by((string) $request->ip()));
+
+            // Every test/connect opens an outbound network connection: limit per user so
+            // the server cannot be used to scan hosts or brute-force database passwords.
+            RateLimiter::for('database-connect', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.connect_attempts_per_minute', 20)),
+            )->by('db-connect:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
@@ -36,6 +62,58 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->redirectGuestsTo(fn (): string => route('login'));
         $middleware->redirectUsersTo(fn (): string => route('workspace'));
     })
-    ->withExceptions(function (Exceptions $exceptions): void {
+    ->withExceptions(function (Exceptions $exceptions) use ($isApi, $apiError): void {
         $exceptions->dontFlash(['current_password', 'password', 'password_confirmation']);
+
+        // Database errors are outcomes of user actions (wrong password, unreachable host,
+        // SQL error), already sanitized and written to the audit log. Reporting them would
+        // flood laravel.log with stack traces. Unexpected failures are still logged by
+        // DatabaseConnectionManager (sanitized) and every other exception is reported.
+        $exceptions->dontReport([DatabaseDriverException::class]);
+
+        // Every API error has the shape {"error": {"code", "message"}} (validation
+        // errors keep Laravel's {"message", "errors"} shape for field messages).
+        $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $isApi($request) || $request->expectsJson());
+
+        // Database errors carry messages already sanitized by DatabaseConnectionManager.
+        $exceptions->render(function (DatabaseDriverException $exception, Request $request) use ($isApi, $apiError): ?JsonResponse {
+            if (! $isApi($request)) {
+                return null;
+            }
+
+            $status = match ($exception->errorCode()) {
+                'not_connected' => 409,
+                'connection_failed' => 502,
+                'connection_timeout' => 504,
+                'driver_unavailable' => 503,
+                default => 422,
+            };
+
+            return $apiError($exception->errorCode(), $exception->getMessage(), $status);
+        });
+
+        $exceptions->render(fn (AuthenticationException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError('unauthenticated', 'Your session has expired. Sign in again.', 401)
+            : null);
+
+        $exceptions->render(fn (AuthorizationException|AccessDeniedHttpException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError('forbidden', 'You are not allowed to perform this action.', 403)
+            : null);
+
+        $exceptions->render(fn (NotFoundHttpException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError('not_found', 'The requested resource was not found.', 404)
+            : null);
+
+        $exceptions->render(fn (TooManyRequestsHttpException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError('too_many_requests', 'Too many attempts. Try again in a minute.', 429, $e->getHeaders())
+            : null);
+
+        $exceptions->render(function (HttpException $e, Request $request) use ($isApi, $apiError): ?JsonResponse {
+            if (! $isApi($request) || $e->getStatusCode() === 422) {
+                return null;
+            }
+
+            // CSRF mismatch (419) and other HTTP errors; never internal details.
+            return $apiError($e->getStatusCode() === 419 ? 'csrf_mismatch' : 'http_error', $e->getStatusCode() === 419 ? 'Your session expired. Reload the page.' : 'The request could not be completed.', $e->getStatusCode());
+        });
     })->create();

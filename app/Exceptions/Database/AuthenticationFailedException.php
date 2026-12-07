@@ -7,7 +7,7 @@ namespace App\Exceptions\Database;
 /**
  * The server rejected the supplied credentials.
  */
-class AuthenticationFailedException extends DatabaseDriverException
+class AuthenticationFailedException extends DatabaseConnectionException
 {
     public function errorCode(): string
     {

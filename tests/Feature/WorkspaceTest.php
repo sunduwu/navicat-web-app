@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Contracts\System\ExtensionInspector;
 use App\Enums\DatabaseType;
 use App\Enums\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
+use Tests\Fixtures\System\CallbackExtensionInspector;
 use Tests\TestCase;
 
 class WorkspaceTest extends TestCase
@@ -32,11 +34,32 @@ class WorkspaceTest extends TestCase
                 ->has('engines', count(DatabaseType::cases()))
                 ->has('engines.0', fn (Assert $engine) => $engine
                     ->where('type', 'mysql')
-                    ->where('driverRegistered', false)
-                    ->where('available', false)
+                    ->where('driverRegistered', true)
+                    ->where('extensionLoaded', extension_loaded('pdo_mysql'))
+                    ->where('available', extension_loaded('pdo_mysql'))
                     ->where('plannedPhase', 2)
                     ->etc())
                 ->where('connections', []));
+    }
+
+    public function test_engine_with_missing_extension_is_reported_unavailable(): void
+    {
+        $this->app->instance(ExtensionInspector::class, new CallbackExtensionInspector(static fn (string $ext): bool => $ext !== 'pdo_pgsql'));
+
+        $types = array_map(static fn (DatabaseType $type): string => $type->value, DatabaseType::cases());
+        $pgsql = array_search('pgsql', $types, true);
+        $oracle = array_search('oracle', $types, true);
+
+        $this->actingAs(User::factory()->create())
+            ->get('/')
+            ->assertInertia(fn (Assert $page) => $page
+                ->where("engines.{$pgsql}.type", 'pgsql')
+                ->where("engines.{$pgsql}.driverRegistered", true)
+                ->where("engines.{$pgsql}.extensionLoaded", false)
+                ->where("engines.{$pgsql}.available", false)
+                ->where("engines.{$oracle}.type", 'oracle')
+                ->where("engines.{$oracle}.driverRegistered", false)
+                ->where("engines.{$oracle}.available", false));
     }
 
     public function test_shared_auth_props_expose_no_secrets(): void

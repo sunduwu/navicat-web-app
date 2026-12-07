@@ -77,6 +77,16 @@ enum DatabaseType: string
     }
 
     /**
+     * Whether a connection is bound to ONE database, so browsing another database needs
+     * its own connection (PostgreSQL, CockroachDB). MySQL-family connections can read
+     * any database's catalogue; SQLite has a single file.
+     */
+    public function databaseBoundConnections(): bool
+    {
+        return $this === self::PostgreSQL || $this === self::CockroachDB;
+    }
+
+    /**
      * Whether the engine has a schema level between database and objects.
      */
     public function supportsSchemas(): bool

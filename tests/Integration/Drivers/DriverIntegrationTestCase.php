@@ -1,0 +1,396 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Integration\Drivers;
+
+use App\Contracts\Database\DatabaseDriverInterface;
+use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\TableInfo;
+use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Query\BinaryValue;
+use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Query\QueryResult;
+use App\Data\Database\Query\SortClause;
+use App\Data\Database\Query\TableDataRequest;
+use App\Enums\DatabaseObjectType;
+use App\Enums\SortDirection;
+use App\Exceptions\Database\NotConnectedException;
+use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Database\QueryTimeoutException;
+use PHPUnit\Framework\Attributes\Group;
+use Tests\TestCase;
+
+/**
+ * Contract tests every driver must pass against a REAL database server.
+ *
+ * Each engine subclass provides connection settings (from .env.testing), a scratch
+ * database it creates and drops itself, and engine-specific fixture DDL. Nothing here
+ * is mocked: a test that cannot reach its server is skipped with the reason, never
+ * passed.
+ *
+ * Fixture (created in the scratch database):
+ *   dbs_customers(id PK auto, name NOT NULL, email UNIQUE, created_at, note NULL)
+ *   dbs_orders(id PK auto, customer_id FK → dbs_customers ON DELETE CASCADE, total, payload binary)
+ *   index dbs_orders_total_idx on dbs_orders(total)
+ *   view dbs_big_customers
+ */
+#[Group('integration')]
+abstract class DriverIntegrationTestCase extends TestCase
+{
+    protected DatabaseDriverInterface $driver;
+
+    private bool $fixtureCreated = false;
+
+    abstract protected function makeDriver(): DatabaseDriverInterface;
+
+    /**
+     * Settings for the scratch database. Calls markTestSkipped() when the server is
+     * not configured.
+     *
+     * @param  array<string, mixed>  $overrides  Named ConnectionConfig arguments.
+     */
+    abstract protected function config(array $overrides = []): ConnectionConfig;
+
+    /**
+     * Create the scratch database / file and the fixture objects.
+     */
+    abstract protected function createFixture(): void;
+
+    abstract protected function dropFixture(): void;
+
+    /**
+     * Database name the fixture lives in, as getDatabases() reports it.
+     */
+    abstract protected function fixtureDatabase(): string;
+
+    /**
+     * Schema the fixture lives in, or null for engines without schemas.
+     */
+    protected function fixtureSchema(): ?string
+    {
+        return null;
+    }
+
+    /**
+     * A statement that runs for several seconds, to exercise statement timeouts.
+     */
+    abstract protected function slowStatement(): string;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->config(); // skips when the server is not configured
+        $this->fixtureCreated = true; // set first: a half-created fixture is still dropped
+        $this->createFixture();
+        $this->driver = $this->makeDriver();
+        $this->driver->connect($this->config());
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->driver)) {
+            $this->driver->disconnect();
+        }
+
+        if ($this->fixtureCreated) {
+            $this->dropFixture();
+        }
+
+        parent::tearDown();
+    }
+
+    protected function table(string $name): TableReference
+    {
+        return new TableReference($name, $this->fixtureSchema(), $this->fixtureDatabase());
+    }
+
+    /**
+     * The first cell of a result as an integer (COUNT(*) is a string on some engines).
+     */
+    protected function firstInt(QueryResult $result): int
+    {
+        $value = $result->rows[0][0] ?? null;
+        $this->assertTrue(is_int($value) || is_numeric($value), 'Expected a numeric first cell.');
+
+        return (int) $value;
+    }
+
+    protected function env(string $key): ?string
+    {
+        $value = $_ENV[$key] ?? $_SERVER[$key] ?? getenv($key);
+
+        return is_string($value) ? $value : null;
+    }
+
+    public function test_connects_and_reports_server_version(): void
+    {
+        $this->assertTrue($this->driver->isConnected());
+        $this->assertTrue($this->driver->ping());
+        $this->assertNotEmpty($this->driver->serverVersion());
+
+        $result = $this->driver->testConnection();
+        $this->assertTrue($result->success);
+        $this->assertNotEmpty($result->serverVersion);
+    }
+
+    public function test_disconnect_closes_the_connection(): void
+    {
+        $this->driver->disconnect();
+
+        $this->assertFalse($this->driver->isConnected());
+        $this->assertFalse($this->driver->ping());
+
+        $this->expectException(NotConnectedException::class);
+        $this->driver->executeQuery('SELECT 1');
+    }
+
+    public function test_reconnect_after_disconnect(): void
+    {
+        $this->driver->disconnect();
+        $this->driver->connect($this->config());
+
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT 1')));
+    }
+
+    public function test_lists_the_fixture_database_and_tables(): void
+    {
+        $databases = array_map(static fn ($db): string => $db->name, $this->driver->getDatabases());
+        $this->assertContains($this->fixtureDatabase(), $databases);
+
+        $tables = $this->driver->getTables($this->fixtureDatabase(), $this->fixtureSchema());
+        $byName = [];
+        foreach ($tables as $table) {
+            $byName[$table->name] = $table;
+        }
+
+        $this->assertArrayHasKey('dbs_customers', $byName);
+        $this->assertArrayHasKey('dbs_orders', $byName);
+        $this->assertArrayHasKey('dbs_big_customers', $byName);
+        $this->assertSame(DatabaseObjectType::Table, $byName['dbs_orders']->kind);
+        $this->assertSame(DatabaseObjectType::View, $byName['dbs_big_customers']->kind);
+    }
+
+    public function test_reads_column_metadata(): void
+    {
+        $columns = [];
+        foreach ($this->driver->getColumns($this->table('dbs_customers')) as $column) {
+            $columns[$column->name] = $column;
+        }
+
+        $this->assertSame(['id', 'name', 'email', 'created_at', 'note'], array_keys($columns));
+
+        $this->assertTrue($columns['id']->primaryKey);
+        $this->assertTrue($columns['id']->autoIncrement);
+        $this->assertFalse($columns['id']->nullable);
+        $this->assertFalse($columns['name']->nullable);
+        $this->assertTrue($columns['note']->nullable);
+        $this->assertNull($columns['note']->defaultExpression);
+        $this->assertNotNull($columns['created_at']->defaultExpression);
+        $this->assertSame(1, $columns['id']->position);
+        $this->assertSame(5, $columns['note']->position);
+    }
+
+    public function test_reads_indexes(): void
+    {
+        $indexes = [];
+        foreach ($this->driver->getIndexes($this->table('dbs_orders')) as $index) {
+            $indexes[$index->name] = $index;
+        }
+
+        $primary = array_values(array_filter($indexes, static fn (IndexInfo $index): bool => $index->primary));
+        $this->assertCount(1, $primary);
+        $this->assertSame(['id'], $primary[0]->columns);
+        $this->assertTrue($primary[0]->unique);
+
+        $this->assertArrayHasKey('dbs_orders_total_idx', $indexes);
+        $this->assertSame(['total'], $indexes['dbs_orders_total_idx']->columns);
+        $this->assertFalse($indexes['dbs_orders_total_idx']->unique);
+
+        $unique = array_filter(
+            $this->driver->getIndexes($this->table('dbs_customers')),
+            static fn (IndexInfo $index): bool => $index->unique && ! $index->primary,
+        );
+        $this->assertSame([['email']], array_values(array_map(static fn (IndexInfo $index): array => $index->columns, $unique)));
+    }
+
+    public function test_reads_foreign_keys(): void
+    {
+        $keys = $this->driver->getForeignKeys($this->table('dbs_orders'));
+
+        $this->assertCount(1, $keys);
+        $this->assertSame(['customer_id'], $keys[0]->columns);
+        $this->assertSame('dbs_customers', $keys[0]->referencedTable->name);
+        $this->assertSame(['id'], $keys[0]->referencedColumns);
+        $this->assertSame('CASCADE', strtoupper((string) $keys[0]->onDelete));
+        $this->assertNotSame('', $keys[0]->name);
+
+        $this->assertSame([], $this->driver->getForeignKeys($this->table('dbs_customers')));
+    }
+
+    public function test_executes_select_with_bindings(): void
+    {
+        $result = $this->driver->executeQuery(
+            'SELECT id, name, note FROM dbs_customers WHERE name = ? ORDER BY id',
+            ['Ada'],
+        );
+
+        $this->assertTrue($result->hasResultSet());
+        $this->assertSame(['id', 'name', 'note'], array_map(static fn ($column): string => $column->name, $result->columns));
+        $this->assertCount(1, $result->rows);
+        $this->assertSame(1, $result->rows[0][0]);
+        $this->assertSame('Ada', $result->rows[0][1]);
+        $this->assertNull($result->rows[0][2], 'NULL must stay NULL, not an empty string.');
+        $this->assertFalse($result->truncated);
+        $this->assertGreaterThanOrEqual(0, $result->executionTimeMs);
+    }
+
+    public function test_bindings_are_never_interpolated(): void
+    {
+        $result = $this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers WHERE name = ?', ["x' OR '1'='1"]);
+
+        $this->assertSame(0, $this->firstInt($result));
+    }
+
+    public function test_result_rows_are_capped_and_flagged_as_truncated(): void
+    {
+        $result = $this->driver->executeQuery('SELECT id FROM dbs_customers ORDER BY id', [], new QueryOptions(maxRows: 2));
+
+        $this->assertCount(2, $result->rows);
+        $this->assertTrue($result->truncated);
+        $this->assertSame([[1], [2]], $result->rows);
+    }
+
+    public function test_dml_reports_affected_rows(): void
+    {
+        $insert = $this->driver->executeQuery('INSERT INTO dbs_customers (name, email) VALUES (?, ?)', ['Linus', 'linus@example.test']);
+        $this->assertFalse($insert->hasResultSet());
+        $this->assertSame(1, $insert->affectedRows);
+
+        $update = $this->driver->executeQuery('UPDATE dbs_customers SET note = ? WHERE id <= 2', ['vip']);
+        $this->assertSame(2, $update->affectedRows);
+
+        $delete = $this->driver->executeQuery('DELETE FROM dbs_customers WHERE name = ?', ['Linus']);
+        $this->assertSame(1, $delete->affectedRows);
+    }
+
+    public function test_sql_errors_are_reported_and_the_connection_stays_usable(): void
+    {
+        try {
+            $this->driver->executeQuery('SELECT * FROM dbs_missing_table');
+            $this->fail('Expected a query error.');
+        } catch (QueryExecutionException $exception) {
+            $this->assertNotNull($exception->sqlState);
+            $this->assertStringContainsStringIgnoringCase('dbs_missing_table', $exception->getMessage());
+            $this->assertStringNotContainsString('SQLSTATE[', $exception->getMessage());
+        }
+
+        try {
+            $this->driver->executeQuery('SELEKT 1');
+            $this->fail('Expected a syntax error.');
+        } catch (QueryExecutionException $exception) {
+            $this->assertSame('query_failed', $exception->errorCode());
+        }
+
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')));
+    }
+
+    public function test_constraint_violations_are_query_errors(): void
+    {
+        $this->expectException(QueryExecutionException::class);
+
+        $this->driver->executeQuery('INSERT INTO dbs_customers (name, email) VALUES (?, ?)', ['Dup', 'ada@example.test']);
+    }
+
+    public function test_read_only_mode_blocks_writes_and_ddl_then_restores(): void
+    {
+        $readOnly = new QueryOptions(readOnly: true);
+
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers', [], $readOnly)));
+
+        foreach ([
+            "UPDATE dbs_customers SET note = 'x'",
+            "INSERT INTO dbs_customers (name, email) VALUES ('ro', 'ro@example.test')",
+            'CREATE TABLE dbs_ro_attempt (id INT)',
+        ] as $sql) {
+            try {
+                $this->driver->executeQuery($sql, [], $readOnly);
+                $this->fail('Read-only mode allowed: '.$sql);
+            } catch (QueryExecutionException) {
+                // expected
+            }
+        }
+
+        $this->assertSame(0, $this->firstInt($this->driver->executeQuery("SELECT COUNT(*) FROM dbs_customers WHERE note = 'x'")));
+        $this->assertNotContains('dbs_ro_attempt', array_map(
+            static fn (TableInfo $table): string => $table->name,
+            $this->driver->getTables($this->fixtureDatabase(), $this->fixtureSchema()),
+        ));
+
+        // The session is writable again afterwards.
+        $this->assertSame(1, $this->driver->executeQuery("UPDATE dbs_customers SET note = 'rw' WHERE id = 1")->affectedRows);
+    }
+
+    public function test_table_data_is_paginated_sorted_and_counted(): void
+    {
+        $page = $this->driver->getTableData(
+            $this->table('dbs_customers'),
+            new TableDataRequest(page: 2, perPage: 2, orderBy: [new SortClause('id', SortDirection::Descending)], columns: ['id', 'name'], withTotal: true),
+        );
+
+        $this->assertSame(['id', 'name'], array_map(static fn ($column): string => $column->name, $page->columns));
+        $this->assertSame([[1, 'Ada']], $page->rows);
+        $this->assertSame(3, $page->totalRows);
+    }
+
+    public function test_table_data_rejects_unknown_columns(): void
+    {
+        $this->expectException(QueryExecutionException::class);
+
+        $this->driver->getTableData($this->table('dbs_customers'), new TableDataRequest(columns: ['id', 'name; DROP TABLE dbs_orders']));
+    }
+
+    public function test_binary_values_are_wrapped(): void
+    {
+        $result = $this->driver->executeQuery('SELECT payload FROM dbs_orders WHERE id = 1');
+
+        $this->assertInstanceOf(BinaryValue::class, $result->rows[0][0]);
+        $this->assertSame(4, $result->rows[0][0]->sizeBytes);
+
+        $json = json_encode($result->rows);
+        $this->assertIsString($json, 'Results must always be JSON-encodable.');
+    }
+
+    public function test_independent_connections_do_not_share_state(): void
+    {
+        $other = $this->makeDriver();
+        $other->connect($this->config(['id' => 'profile:other']));
+
+        try {
+            $this->driver->executeQuery("UPDATE dbs_customers SET note = 'from-first' WHERE id = 1");
+            $this->assertSame('from-first', $other->executeQuery('SELECT note FROM dbs_customers WHERE id = 1')->rows[0][0]);
+
+            $other->disconnect();
+            $this->assertTrue($this->driver->ping(), 'Closing one connection must not affect another.');
+        } finally {
+            $other->disconnect();
+        }
+    }
+
+    public function test_statement_timeout_is_enforced(): void
+    {
+        $started = microtime(true);
+
+        try {
+            $this->driver->executeQuery($this->slowStatement(), [], new QueryOptions(timeoutSeconds: 1));
+            $this->fail('Expected the statement to time out.');
+        } catch (QueryTimeoutException $exception) {
+            $this->assertSame('query_timeout', $exception->errorCode());
+        }
+
+        $this->assertLessThan(4.5, microtime(true) - $started);
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT 1')), 'The connection stays usable after a timeout.');
+    }
+}

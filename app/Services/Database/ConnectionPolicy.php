@@ -42,7 +42,7 @@ final class ConnectionPolicy
     private const PRIVATE = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7'];
 
     /**
-     * @param  array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>}  $network
+     * @param  array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>, allowed_ports?: list<int>}  $network
      * @param  list<string>  $sqliteAllowedPaths  Directories SQLite files may be opened from.
      * @param  list<string>  $protectedFiles  Files that may never be opened (the application database).
      */
@@ -61,9 +61,26 @@ final class ConnectionPolicy
      */
     public function authorize(ConnectionConfig $config): ConnectionConfig
     {
-        return $config->type->isFileBased()
-            ? $config->withFilePath($this->authorizeFile($config->filePath))
-            : $config->withResolvedAddress($this->authorizeHost($config->host));
+        if ($config->type->isFileBased()) {
+            return $config->withFilePath($this->authorizeFile($config->filePath));
+        }
+
+        $this->authorizePort($config->effectivePort());
+
+        return $config->withResolvedAddress($this->authorizeHost($config->host));
+    }
+
+    private function authorizePort(?int $port): void
+    {
+        if ($port === null || $port < 1 || $port > 65535) {
+            throw new ConnectionNotAllowedException('The port must be between 1 and 65535.');
+        }
+
+        $allowed = $this->network['allowed_ports'] ?? [];
+
+        if ($allowed !== [] && ! in_array($port, $allowed, true)) {
+            throw new ConnectionNotAllowedException(sprintf('Port %d is not allowed by the server policy.', $port));
+        }
     }
 
     private function authorizeHost(?string $host): string

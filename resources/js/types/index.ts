@@ -62,11 +62,77 @@ export interface DatabaseEngine {
     plannedPhase: number;
 }
 
-/** Saved connection summary — populated from Phase 2. Never contains secrets. */
-export interface ConnectionSummary {
+export type ConnectionStatus = 'connected' | 'disconnected';
+
+export type SslModeValue = 'disable' | 'prefer' | 'require' | 'verify_ca' | 'verify_full';
+
+export interface ConnectionState {
+    status: ConnectionStatus;
+    connectedAt: string | null;
+    lastActivityAt: string | null;
+    serverVersion: string | null;
+    encrypted: boolean;
+}
+
+/**
+ * A saved connection as the server presents it (ConnectionProfilePresenter).
+ * Never contains the password: `hasPassword` only says whether one is saved.
+ */
+export interface ConnectionProfile {
     id: number;
     name: string;
-    type: string;
     color: string | null;
     folder: string | null;
+    type: string;
+    engineLabel: string;
+    host: string | null;
+    port: number | null;
+    effectivePort: number | null;
+    username: string | null;
+    database: string | null;
+    /** SQLite only: path relative to the server's SQLite directory. */
+    filePath: string | null;
+    sslMode: SslModeValue;
+    connectTimeout: number;
+    queryTimeout: number;
+    hasPassword: boolean;
+    state: ConnectionState;
+    lastError: { code: string; message: string | null } | null;
+    serverVersion: string | null;
+    lastConnectedAt: string | null;
+    lastTestedAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+}
+
+/** @deprecated Use ConnectionProfile. */
+export type ConnectionSummary = ConnectionProfile;
+
+export interface ConnectionTestResult {
+    success: boolean;
+    message: string;
+    errorCode: string | null;
+    serverVersion: string | null;
+    latencyMs: number | null;
+    encrypted: boolean;
+}
+
+/** Fields sent when creating, updating or testing a connection (snake_case, as the API expects). */
+export interface ConnectionSettingsPayload {
+    name?: string;
+    color?: string | null;
+    folder?: string | null;
+    type: string;
+    host?: string | null;
+    port?: number | null;
+    username?: string | null;
+    /** Omitted or empty keeps the saved password on update. */
+    password?: string | null;
+    clear_password?: boolean;
+    database?: string | null;
+    file_path?: string | null;
+    ssl_mode?: SslModeValue | null;
+    connect_timeout?: number | null;
+    query_timeout?: number | null;
+    connection_id?: number | null;
 }

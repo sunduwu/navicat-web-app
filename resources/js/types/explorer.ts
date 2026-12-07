@@ -22,6 +22,10 @@ export interface ExplorerNode {
     color?: string | null;
     /** Secondary text shown dimmed to the right of the label (e.g. row count). */
     detail?: string;
+    /** Connection nodes: live status indicator. */
+    status?: 'connected' | 'disconnected' | 'busy' | 'error';
+    /** Tooltip for the node (e.g. host and status). */
+    title?: string;
 }
 
 /** Fetches the direct children of a node. Implemented against the API from Phase 3. */

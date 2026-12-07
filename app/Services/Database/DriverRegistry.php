@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Database;
 
+use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Enums\DatabaseType;
 use App\Exceptions\Database\DriverNotRegisteredException;
@@ -16,7 +17,7 @@ use Illuminate\Contracts\Container\Container;
  * New engines are added by implementing DatabaseDriverInterface and registering the
  * class in config/database-drivers.php — no other code needs to change (open/closed).
  */
-final class DriverRegistry
+final class DriverRegistry implements DatabaseDriverFactory
 {
     /**
      * @var array<string, class-string<DatabaseDriverInterface>>

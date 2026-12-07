@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Database;
 
+use App\Contracts\Database\DatabaseDriverFactory;
+use App\Contracts\System\ExtensionInspector;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
 
@@ -13,12 +15,9 @@ use App\Enums\DatabaseType;
  */
 final class EngineCatalog
 {
-    /**
-     * @param  \Closure(string): bool|null  $extensionLoaded  Injectable for tests.
-     */
     public function __construct(
-        private readonly DriverRegistry $registry,
-        private readonly ?\Closure $extensionLoaded = null,
+        private readonly DatabaseDriverFactory $registry,
+        private readonly ExtensionInspector $extensions,
     ) {}
 
     /**
@@ -58,7 +57,7 @@ final class EngineCatalog
      */
     public function describe(DatabaseType $type): array
     {
-        $extensionLoaded = $this->isExtensionLoaded($type->requiredExtension());
+        $extensionLoaded = $this->extensions->isLoaded($type->requiredExtension());
         $driverRegistered = $this->registry->has($type);
 
         return [
@@ -77,12 +76,5 @@ final class EngineCatalog
             'available' => $extensionLoaded && $driverRegistered,
             'plannedPhase' => $type->plannedPhase(),
         ];
-    }
-
-    private function isExtensionLoaded(string $extension): bool
-    {
-        return $this->extensionLoaded !== null
-            ? ($this->extensionLoaded)($extension)
-            : extension_loaded($extension);
     }
 }

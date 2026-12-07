@@ -122,8 +122,20 @@ function onKeydown(event: KeyboardEvent): void {
                 <ChevronRight v-else class="size-3 transition-transform" :class="row.expanded ? 'rotate-90' : ''" />
             </button>
             <span v-else class="w-4 shrink-0" />
-            <ExplorerNodeIcon :node="row.node" :expanded="row.expanded" />
-            <span class="truncate">{{ row.node.label }}</span>
+            <span class="relative shrink-0">
+                <ExplorerNodeIcon :node="row.node" :expanded="row.expanded" />
+                <span
+                    v-if="row.node.status && row.node.status !== 'disconnected'"
+                    class="absolute -right-0.5 -bottom-0.5 size-[7px] rounded-full border border-surface"
+                    :class="{
+                        'bg-success': row.node.status === 'connected',
+                        'animate-pulse bg-warning': row.node.status === 'busy',
+                        'bg-danger': row.node.status === 'error',
+                    }"
+                    :data-status="row.node.status"
+                />
+            </span>
+            <span class="truncate" :title="row.node.title">{{ row.node.label }}</span>
             <span v-if="row.node.detail" class="ml-1 truncate text-[11px] opacity-60">{{ row.node.detail }}</span>
             <TriangleAlert v-if="row.error" class="ml-auto size-3.5 shrink-0 text-danger" :title="row.error" />
         </div>

@@ -7,7 +7,7 @@ namespace App\Exceptions\Database;
 /**
  * A driver method that needs an open connection was called before connect() or after disconnect().
  */
-class NotConnectedException extends DatabaseDriverException
+class NotConnectedException extends DatabaseConnectionException
 {
     public function errorCode(): string
     {

@@ -6,6 +6,17 @@
             "runtimeExecutable": "php",
             "runtimeArgs": ["artisan", "serve", "--host=127.0.0.1", "--port=8000"],
             "port": 8000
+        },
+        {
+            "name": "dbstudio-pgsql",
+            "runtimeExecutable": "php",
+            "runtimeArgs": [
+                "-d", "extension=pdo_pgsql",
+                "-S", "127.0.0.1:8001",
+                "-t", "public",
+                ".claude/dev-server-router.php"
+            ],
+            "port": 8001
         }
     ]
 }

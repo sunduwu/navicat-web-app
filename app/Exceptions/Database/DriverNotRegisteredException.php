@@ -6,7 +6,7 @@ namespace App\Exceptions\Database;
 
 use App\Enums\DatabaseType;
 
-class DriverNotRegisteredException extends DatabaseDriverException
+class DriverNotRegisteredException extends DriverUnavailableException
 {
     public static function for(DatabaseType $type): self
     {

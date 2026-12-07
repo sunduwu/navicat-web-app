@@ -11,18 +11,25 @@ declare(strict_types=1);
 | App\Contracts\Database\DatabaseDriverInterface. Drivers live in
 | app/Drivers/<Engine>/ and are added phase by phase (CLAUDE.md §20).
 |
-| No drivers are registered in Phase 1 — the UI reports every engine as
-| "planned" until its real implementation lands.
-|
-| Example (Phase 2):
-|   App\Enums\DatabaseType::MySQL->value => App\Drivers\MySQL\MySQLDriver::class,
+| An engine is usable only when its driver is registered here AND its PHP
+| extension is loaded at runtime (App\Contracts\System\ExtensionInspector).
+| Engines without a driver are reported as "planned" in the UI.
 |
 */
+
+use App\Drivers\MariaDB\MariaDbDriver;
+use App\Drivers\MySQL\MySqlDriver;
+use App\Drivers\PostgreSQL\PostgreSqlDriver;
+use App\Drivers\SQLite\SqliteDriver;
+use App\Enums\DatabaseType;
 
 return [
 
     'drivers' => [
-        //
+        DatabaseType::MySQL->value => MySqlDriver::class,
+        DatabaseType::MariaDB->value => MariaDbDriver::class,
+        DatabaseType::PostgreSQL->value => PostgreSqlDriver::class,
+        DatabaseType::SQLite->value => SqliteDriver::class,
     ],
 
 ];

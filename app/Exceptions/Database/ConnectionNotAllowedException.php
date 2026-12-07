@@ -8,7 +8,7 @@ namespace App\Exceptions\Database;
  * The connection target is refused by the server's ConnectionPolicy
  * (SSRF protection, network allow-list, SQLite path restrictions).
  */
-class ConnectionNotAllowedException extends DatabaseDriverException
+class ConnectionNotAllowedException extends DatabaseConnectionException
 {
     public function errorCode(): string
     {

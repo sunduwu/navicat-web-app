@@ -4,18 +4,29 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\Network\HostResolverInterface;
+use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\ConnectionLimits;
 use App\Enums\DatabaseType;
+use App\Services\Audit\AuditLogger;
+use App\Services\Database\ConnectionConfigFactory;
 use App\Services\Database\ConnectionPolicy;
+use App\Services\Database\CredentialEncryptionService;
 use App\Services\Database\DatabaseConnectionManager;
+use App\Services\Database\DatabaseConnectionRegistry;
 use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use App\Support\Database\ErrorMessageSanitizer;
 use App\Support\Network\DnsHostResolver;
+use App\Support\System\RuntimeExtensionInspector;
+use Illuminate\Auth\Events\Logout;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Http\Request;
+use Illuminate\Log\LogManager;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Support\ServiceProvider;
@@ -38,8 +49,12 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             return $registry;
         });
 
+        $this->app->singleton(DatabaseDriverFactory::class, fn (Application $app): DatabaseDriverFactory => $app->make(DriverRegistry::class));
+        $this->app->singleton(ExtensionInspector::class, RuntimeExtensionInspector::class);
+
         $this->app->singleton(EngineCatalog::class, fn (Application $app): EngineCatalog => new EngineCatalog(
-            $app->make(DriverRegistry::class),
+            $app->make(DatabaseDriverFactory::class),
+            $app->make(ExtensionInspector::class),
         ));
 
         $this->app->singleton(HostResolverInterface::class, DnsHostResolver::class);
@@ -47,7 +62,7 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectionPolicy::class, function (Application $app): ConnectionPolicy {
             $config = $this->config($app);
 
-            /** @var array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>} $network */
+            /** @var array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>, allowed_ports?: list<int>} $network */
             $network = (array) $config->get('database-connections.network', []);
 
             /** @var list<string> $sqlitePaths */
@@ -70,7 +85,8 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             $settings = (array) $config->get('database-connections', []);
 
             return new DatabaseConnectionManager(
-                $app->make(DriverRegistry::class),
+                $app->make(DatabaseDriverFactory::class),
+                $app->make(ExtensionInspector::class),
                 $app->make(ConnectionPolicy::class),
                 $app->make(Dispatcher::class),
                 new ErrorMessageSanitizer,
@@ -79,6 +95,32 @@ class DatabaseDriverServiceProvider extends ServiceProvider
                 (string) $config->get('app.key'),
             );
         });
+
+        $this->app->singleton(CredentialEncryptionService::class, function (Application $app): CredentialEncryptionService {
+            $config = $this->config($app);
+
+            /** @var list<string> $previous */
+            $previous = (array) $config->get('database-connections.credentials.previous_keys', []);
+
+            return new CredentialEncryptionService((string) $config->get('database-connections.credentials.key'), $previous);
+        });
+
+        $this->app->singleton(ConnectionConfigFactory::class, function (Application $app): ConnectionConfigFactory {
+            /** @var list<string> $directories */
+            $directories = (array) $this->config($app)->get('database-connections.sqlite.allowed_paths', []);
+
+            return new ConnectionConfigFactory($directories);
+        });
+
+        $this->app->singleton(DatabaseConnectionRegistry::class, fn (Application $app): DatabaseConnectionRegistry => new DatabaseConnectionRegistry(
+            $app->make(CacheRepository::class),
+            (int) $this->config($app)->get('database-connections.session_idle_minutes', 60),
+        ));
+
+        $this->app->bind(AuditLogger::class, fn (Application $app): AuditLogger => new AuditLogger(
+            $app->make(LogManager::class)->channel('audit'),
+            $app->bound('request') ? $app->make(Request::class) : null,
+        ));
     }
 
     public function boot(): void
@@ -92,6 +134,15 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         // End of an HTTP request, and end of every queue job (workers are long-lived).
         $this->app->terminating($release);
         $this->app->make(Dispatcher::class)->listen([JobProcessed::class, JobFailed::class], $release);
+
+        // Logging out ends every database session of the user.
+        $this->app->make(Dispatcher::class)->listen(Logout::class, function (Logout $event): void {
+            $id = $event->user->getAuthIdentifier();
+
+            if (is_int($id)) {
+                $this->app->make(DatabaseConnectionRegistry::class)->forgetUser($id);
+            }
+        });
     }
 
     private function config(Application $app): Repository

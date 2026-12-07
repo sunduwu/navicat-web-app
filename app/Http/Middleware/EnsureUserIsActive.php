@@ -24,6 +24,10 @@ class EnsureUserIsActive
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()->json(['error' => ['code' => 'unauthenticated', 'message' => 'Your account has been deactivated.']], 401);
+            }
+
             return redirect()->route('login')->with('status', 'Your account has been deactivated.');
         }
 

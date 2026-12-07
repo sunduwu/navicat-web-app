@@ -2,7 +2,10 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status: Phase 1 (Foundation) complete.** No database drivers are implemented yet, so the app cannot connect to user databases. Connectivity starts in Phase 2.
+**Status:** Phase 1 (Foundation) is complete and Phase 2 (Database Connectivity) is implemented.
+
+- Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
+- Verification is still incomplete: the PostgreSQL driver tests are pending, and MySQL has only been tested against MariaDB (see Known limitations there).
 
 ## Stack
 
@@ -37,7 +40,8 @@ Roles: `super_admin`, `admin`, `dba`, `developer`, `read_only` (the default).
 ## Quality checks
 
 ```bash
-php artisan test                        # PHPUnit feature + unit tests
+php artisan test                        # PHPUnit unit + feature (+ integration, skipped without servers)
+composer test:all                       # all suites with pdo_pgsql loaded (real servers from .env.testing)
 vendor/bin/phpstan analyse              # Larastan, level 8
 vendor/bin/pint --test                  # code style
 npm run type-check                      # vue-tsc

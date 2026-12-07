@@ -1,0 +1,135 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Models;
+
+use App\Casts\EncryptedCredential;
+use App\Enums\DatabaseType;
+use App\Enums\SslMode;
+use Database\Factories\ConnectionProfileFactory;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
+
+/**
+ * A saved database connection owned by one user.
+ *
+ * The password is encrypted at rest (EncryptedCredential), hidden from serialization
+ * and not mass assignable: it is only set through setPassword() by
+ * ConnectionProfileService.
+ *
+ * @property int $id
+ * @property int $user_id
+ * @property string $name
+ * @property string|null $color
+ * @property string|null $folder
+ * @property DatabaseType $type
+ * @property string|null $host
+ * @property int|null $port
+ * @property string|null $username
+ * @property string|null $password
+ * @property string|null $database
+ * @property string|null $file_path
+ * @property SslMode $ssl_mode
+ * @property int $connect_timeout
+ * @property int $query_timeout
+ * @property string|null $last_error_code
+ * @property string|null $last_error
+ * @property string|null $server_version
+ * @property Carbon|null $last_connected_at
+ * @property Carbon|null $last_tested_at
+ * @property Carbon $created_at
+ * @property Carbon $updated_at
+ * @property-read User $user
+ */
+class ConnectionProfile extends Model
+{
+    /** @use HasFactory<ConnectionProfileFactory> */
+    use HasFactory;
+
+    /**
+     * @var list<string>
+     */
+    protected $fillable = [
+        'name',
+        'color',
+        'folder',
+        'type',
+        'host',
+        'port',
+        'username',
+        'database',
+        'file_path',
+        'ssl_mode',
+        'connect_timeout',
+        'query_timeout',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    protected $hidden = [
+        'password',
+    ];
+
+    /**
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'ssl_mode' => 'prefer',
+        'connect_timeout' => 10,
+        'query_timeout' => 30,
+    ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'type' => DatabaseType::class,
+            'ssl_mode' => SslMode::class,
+            'port' => 'integer',
+            'password' => EncryptedCredential::class,
+            'connect_timeout' => 'integer',
+            'query_timeout' => 'integer',
+            'last_connected_at' => 'datetime',
+            'last_tested_at' => 'datetime',
+        ];
+    }
+
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function isOwnedBy(User $user): bool
+    {
+        return $this->user_id === $user->id;
+    }
+
+    public function hasPassword(): bool
+    {
+        $raw = $this->getAttributes()['password'] ?? null;
+
+        return is_string($raw) && $raw !== '';
+    }
+
+    public function setPassword(#[\SensitiveParameter] ?string $password): void
+    {
+        $this->password = $password === '' ? null : $password;
+    }
+
+    /**
+     * Identifier used for live connections and events; never the name (may change).
+     */
+    public function connectionKey(): string
+    {
+        return 'profile:'.$this->id;
+    }
+}

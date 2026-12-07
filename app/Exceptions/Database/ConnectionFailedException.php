@@ -7,7 +7,7 @@ namespace App\Exceptions\Database;
 /**
  * The server could not be reached or refused the connection (network, TLS, unknown database…).
  */
-class ConnectionFailedException extends DatabaseDriverException
+class ConnectionFailedException extends DatabaseConnectionException
 {
     public function errorCode(): string
     {

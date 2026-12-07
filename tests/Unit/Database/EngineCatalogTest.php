@@ -10,12 +10,13 @@ use App\Services\Database\EngineCatalog;
 use Illuminate\Container\Container;
 use PHPUnit\Framework\TestCase;
 use Tests\Fixtures\Drivers\FakeSqliteDriver;
+use Tests\Fixtures\System\CallbackExtensionInspector;
 
 class EngineCatalogTest extends TestCase
 {
     public function test_engines_without_drivers_are_unavailable(): void
     {
-        $catalog = new EngineCatalog(new DriverRegistry(new Container), static fn (): bool => true);
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), new CallbackExtensionInspector(static fn (): bool => true));
 
         foreach ($catalog->all() as $engine) {
             $this->assertFalse($engine['driverRegistered']);
@@ -30,8 +31,8 @@ class EngineCatalogTest extends TestCase
         $registry = new DriverRegistry(new Container);
         $registry->register(DatabaseType::SQLite, FakeSqliteDriver::class);
 
-        $withExtension = new EngineCatalog($registry, static fn (string $ext): bool => $ext === 'pdo_sqlite');
-        $withoutExtension = new EngineCatalog($registry, static fn (): bool => false);
+        $withExtension = new EngineCatalog($registry, new CallbackExtensionInspector(static fn (string $ext): bool => $ext === 'pdo_sqlite'));
+        $withoutExtension = new EngineCatalog($registry, new CallbackExtensionInspector(static fn (): bool => false));
 
         $this->assertTrue($withExtension->describe(DatabaseType::SQLite)['available']);
         $this->assertFalse($withoutExtension->describe(DatabaseType::SQLite)['available']);
@@ -40,7 +41,7 @@ class EngineCatalogTest extends TestCase
 
     public function test_description_contains_engine_characteristics(): void
     {
-        $catalog = new EngineCatalog(new DriverRegistry(new Container), static fn (): bool => false);
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), new CallbackExtensionInspector(static fn (): bool => false));
 
         $pgsql = $catalog->describe(DatabaseType::PostgreSQL);
 

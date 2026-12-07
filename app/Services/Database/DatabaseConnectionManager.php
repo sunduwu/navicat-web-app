@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Database;
 
+use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\ConnectionLimits;
@@ -16,6 +18,7 @@ use App\Events\Database\ConnectionTested;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\DriverNotRegisteredException;
+use App\Exceptions\Database\DriverUnavailableException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use App\Support\Database\ErrorMessageSanitizer;
@@ -61,7 +64,8 @@ final class DatabaseConnectionManager
      * @param  (Closure(): float)|null  $clock  Seconds as float; injectable for tests.
      */
     public function __construct(
-        private readonly DriverRegistry $registry,
+        private readonly DatabaseDriverFactory $registry,
+        private readonly ExtensionInspector $extensions,
         private readonly ConnectionPolicy $policy,
         private readonly Dispatcher $events,
         private readonly ErrorMessageSanitizer $sanitizer,
@@ -214,6 +218,10 @@ final class DatabaseConnectionManager
     {
         if (! $this->registry->has($config->type)) {
             throw DriverNotRegisteredException::for($config->type);
+        }
+
+        if (! $this->extensions->isLoaded($config->type->requiredExtension())) {
+            throw DriverUnavailableException::missingExtension($config->type);
         }
 
         if ($config->ssh !== null) {

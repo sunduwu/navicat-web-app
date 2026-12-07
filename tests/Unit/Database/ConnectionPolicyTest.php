@@ -61,7 +61,7 @@ class ConnectionPolicyTest extends TestCase
             }
         };
 
-        /** @var array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>} $network */
+        /** @var array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>, allowed_ports?: list<int>} $network */
         $network = $network + ['allow_loopback' => false, 'allow_private' => true];
 
         return new ConnectionPolicy($resolver, $network, [$this->allowed], [$this->allowed.DIRECTORY_SEPARATOR.'app.sqlite']);
@@ -144,6 +144,18 @@ class ConnectionPolicyTest extends TestCase
 
         $this->expectException(ConnectionNotAllowedException::class);
         $this->policy(network: ['allow_private' => false])->authorize($this->host('10.1.2.3'));
+    }
+
+    public function test_port_allow_list(): void
+    {
+        $policy = $this->policy(network: ['allowed_ports' => [3306, 5432]]);
+
+        $this->assertSame('10.1.2.3', $policy->authorize(new ConnectionConfig('c', DatabaseType::MySQL, host: '10.1.2.3', port: 3306))->resolvedAddress);
+        $this->assertSame('10.1.2.3', $policy->authorize(new ConnectionConfig('c', DatabaseType::PostgreSQL, host: '10.1.2.3'))->resolvedAddress, 'Default port 5432 is allowed.');
+
+        $this->expectException(ConnectionNotAllowedException::class);
+        $this->expectExceptionMessage('Port 22');
+        $policy->authorize(new ConnectionConfig('c', DatabaseType::MySQL, host: '10.1.2.3', port: 22));
     }
 
     public function test_allow_list_and_block_list(): void

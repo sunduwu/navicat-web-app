@@ -1,0 +1,430 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Drivers\MySQL;
+
+use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\DriverCapabilities;
+use App\Data\Database\Metadata\ColumnInfo;
+use App\Data\Database\Metadata\DatabaseInfo;
+use App\Data\Database\Metadata\ForeignKeyInfo;
+use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\TableInfo;
+use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Query\QueryOptions;
+use App\Drivers\Pdo\AbstractPdoDriver;
+use App\Enums\DatabaseObjectType;
+use App\Enums\DatabaseType;
+use App\Enums\DriverFeature;
+use App\Enums\SslMode;
+use App\Exceptions\Database\AuthenticationFailedException;
+use App\Exceptions\Database\ConnectionFailedException;
+use App\Exceptions\Database\ConnectionTimeoutException;
+use App\Exceptions\Database\DatabaseConnectionException;
+use App\Exceptions\Database\UnsupportedFeatureException;
+use PDO;
+use PDOException;
+
+/**
+ * MySQL driver (pdo_mysql / mysqlnd).
+ *
+ * The MySQL protocol is shared with MariaDB, and users often register a MariaDB server
+ * as "MySQL" (or the reverse). The driver therefore detects the actual server flavour
+ * after connecting and uses the matching mechanisms:
+ * - statement timeout: MySQL max_execution_time (SELECT only, 5.7.8+) vs MariaDB
+ *   max_statement_time (all statements, 10.1+);
+ * - generated columns: information_schema.COLUMNS.GENERATION_EXPRESSION exists on
+ *   MySQL 5.7+ and MariaDB 10.2+ only;
+ * - column defaults: MariaDB 10.2.7+ reports quoted literals and the string 'NULL'.
+ *
+ * Read-only statements use SET SESSION TRANSACTION READ ONLY, which blocks DML and DDL.
+ * (START TRANSACTION READ ONLY does not stop DDL: DDL commits implicitly first.)
+ */
+class MySqlDriver extends AbstractPdoDriver
+{
+    /** System schemas hidden by default in the explorer. */
+    protected const SYSTEM_DATABASES = ['information_schema', 'mysql', 'performance_schema', 'sys'];
+
+    protected bool $isMariaDb = false;
+
+    protected bool $hasGenerationExpression = false;
+
+    public function type(): DatabaseType
+    {
+        return DatabaseType::MySQL;
+    }
+
+    public function capabilities(): DriverCapabilities
+    {
+        $features = [
+            DriverFeature::MultipleDatabases,
+            DriverFeature::Transactions,
+            DriverFeature::Savepoints,
+            DriverFeature::ReadOnlySessions,
+            DriverFeature::Explain,
+            DriverFeature::StoredProcedures,
+            DriverFeature::StoredFunctions,
+            DriverFeature::Triggers,
+            DriverFeature::Events,
+        ];
+
+        if ($this->isMariaDb && $this->serverVersionAtLeast('10.3.0')) {
+            $features[] = DriverFeature::Sequences;
+        }
+
+        return new DriverCapabilities($features, 64);
+    }
+
+    public function quoteIdentifier(string $identifier): string
+    {
+        return '`'.str_replace('`', '``', $identifier).'`';
+    }
+
+    public function getDatabases(): array
+    {
+        $rows = $this->select(
+            'SELECT SCHEMA_NAME AS name, DEFAULT_CHARACTER_SET_NAME AS charset, DEFAULT_COLLATION_NAME AS collation
+             FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME',
+        );
+
+        return array_map(fn (array $row): DatabaseInfo => new DatabaseInfo(
+            name: (string) $row['name'],
+            isSystem: in_array(strtolower((string) $row['name']), static::SYSTEM_DATABASES, true),
+            charset: $this->nullableString($row['charset']),
+            collation: $this->nullableString($row['collation']),
+        ), $rows);
+    }
+
+    public function getSchemas(string $database): array
+    {
+        // MySQL has no schema level: a "schema" is a database.
+        return [];
+    }
+
+    public function getTables(string $database, ?string $schema = null): array
+    {
+        $rows = $this->select(
+            'SELECT TABLE_NAME AS name, TABLE_TYPE AS type, TABLE_COMMENT AS comment, TABLE_ROWS AS row_estimate, ENGINE AS engine
+             FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME',
+            [$database],
+        );
+
+        return array_map(fn (array $row): TableInfo => new TableInfo(
+            name: (string) $row['name'],
+            schema: null,
+            kind: str_contains(strtoupper((string) $row['type']), 'VIEW') ? DatabaseObjectType::View : DatabaseObjectType::Table,
+            comment: $this->nullableString($row['comment']),
+            rowEstimate: is_numeric($row['row_estimate']) ? (int) $row['row_estimate'] : null,
+            engine: $this->nullableString($row['engine']),
+        ), $rows);
+    }
+
+    public function getColumns(TableReference $table): array
+    {
+        $generation = $this->hasGenerationExpression ? 'GENERATION_EXPRESSION' : 'NULL';
+
+        $rows = $this->select(
+            "SELECT COLUMN_NAME AS name, ORDINAL_POSITION AS position, COLUMN_TYPE AS data_type, IS_NULLABLE AS nullable,
+                    COLUMN_DEFAULT AS default_value, EXTRA AS extra, COLUMN_KEY AS column_key,
+                    CHARACTER_MAXIMUM_LENGTH AS length, NUMERIC_PRECISION AS numeric_precision, NUMERIC_SCALE AS numeric_scale,
+                    COLLATION_NAME AS collation, COLUMN_COMMENT AS comment, {$generation} AS generation
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+             ORDER BY ORDINAL_POSITION",
+            [$this->databaseOf($table), $table->name],
+        );
+
+        return array_map(function (array $row): ColumnInfo {
+            $extra = strtolower((string) $row['extra']);
+            $generation = $this->nullableString($row['generation']);
+
+            return new ColumnInfo(
+                name: (string) $row['name'],
+                position: (int) $row['position'],
+                dataType: (string) $row['data_type'],
+                nullable: strtoupper((string) $row['nullable']) === 'YES',
+                defaultExpression: $this->normalizeDefault($row['default_value']),
+                autoIncrement: str_contains($extra, 'auto_increment'),
+                primaryKey: strtoupper((string) $row['column_key']) === 'PRI',
+                length: is_numeric($row['length']) ? (int) min((float) $row['length'], PHP_INT_MAX) : null,
+                precision: is_numeric($row['numeric_precision']) ? (int) $row['numeric_precision'] : null,
+                scale: is_numeric($row['numeric_scale']) ? (int) $row['numeric_scale'] : null,
+                collation: $this->nullableString($row['collation']),
+                comment: $this->nullableString($row['comment']),
+                generationExpression: $generation,
+            );
+        }, $rows);
+    }
+
+    public function getIndexes(TableReference $table): array
+    {
+        $rows = $this->select(
+            'SELECT INDEX_NAME AS name, NON_UNIQUE AS non_unique, SEQ_IN_INDEX AS seq, COLUMN_NAME AS column_name,
+                    SUB_PART AS sub_part, INDEX_TYPE AS method
+             FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+             ORDER BY INDEX_NAME, SEQ_IN_INDEX',
+            [$this->databaseOf($table), $table->name],
+        );
+
+        /** @var array<string, array{unique: bool, method: string|null, columns: list<string>}> $indexes */
+        $indexes = [];
+
+        foreach ($rows as $row) {
+            $name = (string) $row['name'];
+            $column = $row['column_name'] === null ? '(expression)' : (string) $row['column_name'];
+
+            if (is_numeric($row['sub_part'])) {
+                $column .= '('.(int) $row['sub_part'].')';
+            }
+
+            $indexes[$name] ??= ['unique' => (int) $row['non_unique'] === 0, 'method' => $this->nullableString($row['method']), 'columns' => []];
+            $indexes[$name]['columns'][] = $column;
+        }
+
+        $result = [];
+
+        foreach ($indexes as $name => $index) {
+            $result[] = new IndexInfo($name, $index['columns'], $index['unique'], $name === 'PRIMARY', $index['method']);
+        }
+
+        return $result;
+    }
+
+    public function getForeignKeys(TableReference $table): array
+    {
+        $rows = $this->select(
+            'SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name, k.REFERENCED_TABLE_SCHEMA AS ref_database,
+                    k.REFERENCED_TABLE_NAME AS ref_table, k.REFERENCED_COLUMN_NAME AS ref_column,
+                    r.UPDATE_RULE AS on_update, r.DELETE_RULE AS on_delete
+             FROM information_schema.KEY_COLUMN_USAGE k
+             JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+               ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
+             WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION',
+            [$this->databaseOf($table), $table->name],
+        );
+
+        /** @var array<string, array{columns: list<string>, refColumns: list<string>, ref: TableReference, onUpdate: string|null, onDelete: string|null}> $keys */
+        $keys = [];
+
+        foreach ($rows as $row) {
+            $name = (string) $row['name'];
+            $keys[$name] ??= [
+                'columns' => [],
+                'refColumns' => [],
+                'ref' => new TableReference((string) $row['ref_table'], null, $this->nullableString($row['ref_database'])),
+                'onUpdate' => $this->nullableString($row['on_update']),
+                'onDelete' => $this->nullableString($row['on_delete']),
+            ];
+            $keys[$name]['columns'][] = (string) $row['column_name'];
+            $keys[$name]['refColumns'][] = (string) $row['ref_column'];
+        }
+
+        $result = [];
+
+        foreach ($keys as $name => $key) {
+            $result[] = new ForeignKeyInfo($name, $key['columns'], $key['ref'], $key['refColumns'], $key['onUpdate'], $key['onDelete']);
+        }
+
+        return $result;
+    }
+
+    protected function createPdo(ConnectionConfig $config): PDO
+    {
+        $this->assertSslSupported($config);
+
+        $dsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $config->connectHost(), $config->effectivePort() ?? 3306);
+
+        if ($config->database !== null && $config->database !== '') {
+            $dsn .= ';dbname='.$this->dsnValue($config->database);
+        }
+
+        return new PDO($dsn, $config->username, $config->password(), [
+            PDO::ATTR_TIMEOUT => $config->connectTimeoutSeconds,
+            // One statement per call: never allow "stacked" statements.
+            PDO::MYSQL_ATTR_MULTI_STATEMENTS => false,
+            // Stream rows instead of copying the whole result into PHP memory.
+            PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false,
+            // Emulated prepares support every statement type (SHOW, CALL, DDL…); values
+            // are still escaped by the client library, never interpolated by us.
+            PDO::ATTR_EMULATE_PREPARES => true,
+            PDO::MYSQL_ATTR_LOCAL_INFILE => false,
+        ]);
+    }
+
+    protected function afterConnect(ConnectionConfig $config): void
+    {
+        // Unbuffered mode: every cursor must be closed before the next statement.
+        $version = $this->firstRow('SELECT VERSION()')[0] ?? '';
+        $version = is_string($version) ? $version : '';
+        $this->serverVersion = $version;
+        $this->isMariaDb = stripos($version, 'mariadb') !== false;
+
+        $probe = $this->firstRow(
+            "SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'COLUMNS' AND COLUMN_NAME = 'GENERATION_EXPRESSION'",
+        );
+        $this->hasGenerationExpression = is_numeric($probe[0] ?? null) && (int) $probe[0] > 0;
+    }
+
+    protected function classifyConnectError(PDOException $exception): DatabaseConnectionException
+    {
+        $message = $exception->getMessage();
+        $code = $this->mysqlErrorNumber($exception);
+        $clean = $this->engineMessage($exception);
+
+        return match (true) {
+            in_array($code, [1045, 1044, 1698, 1251], true) => new AuthenticationFailedException($clean),
+            $this->looksLikeTimeout($message) => new ConnectionTimeoutException('The database server did not respond before the connection timeout.'),
+            $code === 1049 => new ConnectionFailedException($clean),
+            default => new ConnectionFailedException($clean),
+        };
+    }
+
+    protected function isEncrypted(): bool
+    {
+        try {
+            $row = $this->firstRow("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+
+            return is_string($row[1] ?? null) && $row[1] !== '';
+        } catch (PDOException) {
+            return false;
+        }
+    }
+
+    protected function beginStatement(QueryOptions $options): void
+    {
+        $pdo = $this->pdo();
+
+        if ($this->isMariaDb) {
+            // Seconds, may be fractional; applies to every statement type.
+            $pdo->exec('SET SESSION max_statement_time = '.$options->timeoutSeconds);
+        } elseif ($this->serverVersionAtLeast('5.7.8')) {
+            // Milliseconds; MySQL applies it to read-only SELECT statements only.
+            $pdo->exec('SET SESSION max_execution_time = '.($options->timeoutSeconds * 1000));
+        }
+
+        if ($options->readOnly) {
+            $pdo->exec('SET SESSION TRANSACTION READ ONLY');
+        }
+    }
+
+    protected function endStatement(QueryOptions $options, bool $succeeded): void
+    {
+        if ($options->readOnly) {
+            $this->pdo()->exec('SET SESSION TRANSACTION READ WRITE');
+        }
+    }
+
+    protected function isTimeout(PDOException $exception): bool
+    {
+        // 1969: MariaDB max_statement_time; 3024: MySQL max_execution_time; 1317: interrupted.
+        return in_array($this->mysqlErrorNumber($exception), [1969, 3024, 1317], true);
+    }
+
+    protected function isConnectionLost(PDOException $exception): bool
+    {
+        return in_array($this->mysqlErrorNumber($exception), [2006, 2013, 2055], true);
+    }
+
+    protected function qualifiedTableName(TableReference $table): string
+    {
+        return $this->quoteIdentifier($this->databaseOf($table)).'.'.$this->quoteIdentifier($table->name);
+    }
+
+    protected function nativeTypeOf(array $meta): ?string
+    {
+        $type = parent::nativeTypeOf($meta);
+
+        // mysqlnd reports TEXT columns as "blob" too; binary detection then relies on
+        // the bytes (invalid UTF-8) instead of the type name.
+        return $type !== null && str_contains($type, 'blob') ? 'lob' : $type;
+    }
+
+    /**
+     * MariaDB 10.2.7+ stores defaults as expressions: string literals are quoted and a
+     * NULL default is reported as the string "NULL". MySQL reports the raw literal.
+     */
+    protected function normalizeDefault(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $value = (string) $value;
+
+        return $this->isMariaDb && strtoupper($value) === 'NULL' ? null : $value;
+    }
+
+    protected function databaseOf(TableReference $table): string
+    {
+        $database = $table->database ?? $this->config?->database;
+
+        if ($database === null || $database === '') {
+            throw new ConnectionFailedException('A database must be selected to inspect a table.');
+        }
+
+        return $database;
+    }
+
+    protected function serverVersionAtLeast(string $minimum): bool
+    {
+        if ($this->serverVersion === null || preg_match('/^(\d+\.\d+\.\d+)/', $this->serverVersion, $match) !== 1) {
+            return false;
+        }
+
+        return version_compare($match[1], $minimum, '>=');
+    }
+
+    protected function nullableString(mixed $value): ?string
+    {
+        return $value === null || $value === '' ? null : (string) $value;
+    }
+
+    /**
+     * TLS options for pdo_mysql arrive in Phase 8 (certificate management). Refuse modes
+     * that promise encryption instead of silently connecting in clear text.
+     */
+    private function assertSslSupported(ConnectionConfig $config): void
+    {
+        $mode = $config->ssl->mode ?? SslMode::Disable;
+
+        if (! in_array($mode, [SslMode::Disable, SslMode::Prefer], true)) {
+            throw UnsupportedFeatureException::notYetAvailable('SSL/TLS for MySQL and MariaDB connections', 8);
+        }
+    }
+
+    private function mysqlErrorNumber(PDOException $exception): ?int
+    {
+        $info = $exception->errorInfo;
+
+        if (isset($info[1]) && is_numeric($info[1])) {
+            return (int) $info[1];
+        }
+
+        return preg_match('/SQLSTATE\[[0-9A-Z]{5}\]\s*\[(\d+)\]/', $exception->getMessage(), $match) === 1 ? (int) $match[1] : null;
+    }
+
+    private function looksLikeTimeout(string $message): bool
+    {
+        $message = strtolower($message);
+
+        return str_contains($message, 'timed out')
+            || str_contains($message, 'timeout')
+            || str_contains($message, 'did not properly respond after a period of time');
+    }
+
+    /**
+     * Reject DSN metacharacters so a database name cannot inject DSN parameters.
+     */
+    private function dsnValue(string $value): string
+    {
+        if (preg_match('/[;=\x00-\x1F]/', $value) === 1) {
+            throw new ConnectionFailedException('The database name contains characters that are not allowed.');
+        }
+
+        return $value;
+    }
+}

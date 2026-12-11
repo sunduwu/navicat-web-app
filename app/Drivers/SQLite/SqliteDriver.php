@@ -12,6 +12,7 @@ use App\Data\Database\Metadata\ForeignKeyInfo;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Metadata\TriggerInfo;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Drivers\Pdo\AbstractPdoDriver;
@@ -204,6 +205,72 @@ class SqliteDriver extends AbstractPdoDriver
         }
 
         return $result;
+    }
+
+    /**
+     * SQLite has no stored procedures or functions (application-defined functions live
+     * in the client, not the database file).
+     */
+    public function getRoutines(string $database, ?string $schema = null): array
+    {
+        return [];
+    }
+
+    public function getTriggers(string $database, ?string $schema = null): array
+    {
+        $master = $this->qualifiedMaster($database);
+
+        $rows = $this->select("SELECT name, tbl_name, sql FROM {$master} WHERE type = 'trigger' ORDER BY name");
+
+        return array_map(static function (array $row): TriggerInfo {
+            [$timing, $event] = self::triggerTimingAndEvent((string) $row['sql']);
+
+            return new TriggerInfo(
+                name: (string) $row['name'],
+                schema: null,
+                table: (string) $row['tbl_name'],
+                timing: $timing,
+                events: $event === null ? [] : [$event],
+            );
+        }, $rows);
+    }
+
+    public function getRoutineDefinition(string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string
+    {
+        return null;
+    }
+
+    public function getTriggerDefinition(string $database, ?string $schema, string $table, string $name): ?string
+    {
+        $master = $this->qualifiedMaster($database);
+
+        $rows = $this->select(
+            "SELECT sql FROM {$master} WHERE type = 'trigger' AND tbl_name = ? AND name = ?",
+            [$table, $name],
+        );
+
+        return $rows === [] ? null : rtrim((string) $rows[0]['sql'], "; \n").';';
+    }
+
+    /**
+     * Timing and event from a trigger's stored CREATE statement (SQLite keeps no
+     * structured trigger catalogue). Only used for display; BEFORE is SQLite's default.
+     *
+     * @return array{0: string|null, 1: string|null}
+     */
+    private static function triggerTimingAndEvent(string $sql): array
+    {
+        $identifier = '(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s."`\[]+)';
+        $pattern = '/^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:'.$identifier.'\s*\.\s*)?'
+            .$identifier.'\s+(BEFORE\s+|AFTER\s+|INSTEAD\s+OF\s+)?(DELETE|INSERT|UPDATE)\b/i';
+
+        if (preg_match($pattern, $sql, $match) !== 1) {
+            return [null, null];
+        }
+
+        $timing = strtoupper((string) preg_replace('/\s+/', ' ', trim($match[1])));
+
+        return [$timing === '' ? 'BEFORE' : $timing, strtoupper($match[2])];
     }
 
     protected function createPdo(ConnectionConfig $config): PDO

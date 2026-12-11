@@ -25,7 +25,7 @@ HTTP (session + CSRF)
                            └─ SQLite\SqliteDriver
 
 DatabaseMetadataService   databases / schemas / tables / columns / indexes / foreign keys of a CONNECTED profile
-                          (service only; the explorer endpoints that expose it are Phase 3)
+                          (exposed by the Phase 3 explorer API)
 ```
 
 Key points:
@@ -206,5 +206,5 @@ npm test && npm run type-check
   - With pdo_mysql, `prefer` does not negotiate TLS unless the server enforces it. The test result reports whether the session is actually encrypted.
 - "Additional parameters" (free-form driver options) are not accepted. Passing them to a DSN would be an injection risk, and no allow-listed option exists yet.
 - Connections are private to their owner. Sharing them with other users or roles is part of Phase 9.
-- Browsing databases and objects in the explorer is Phase 3. `DatabaseMetadataService` exists and is tested, but has no HTTP endpoint yet.
+- Browsing databases and objects in the explorer is covered in [phase-3-database-explorer.md](phase-3-database-explorer.md).
 - No query cancellation from the UI (Phase 4).

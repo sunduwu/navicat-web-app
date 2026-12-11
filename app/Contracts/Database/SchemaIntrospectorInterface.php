@@ -8,9 +8,12 @@ use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\ForeignKeyInfo;
 use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\SchemaInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Metadata\TriggerInfo;
+use App\Enums\DatabaseObjectType;
 use App\Exceptions\Database\DatabaseDriverException;
 
 /**
@@ -75,4 +78,37 @@ interface SchemaIntrospectorInterface
      * @throws DatabaseDriverException
      */
     public function getForeignKeys(TableReference $table): array;
+
+    /**
+     * Stored procedures and functions (not aggregates). Empty for engines without them.
+     *
+     * @return list<RoutineInfo>
+     *
+     * @throws DatabaseDriverException
+     */
+    public function getRoutines(string $database, ?string $schema = null): array;
+
+    /**
+     * @return list<TriggerInfo>
+     *
+     * @throws DatabaseDriverException
+     */
+    public function getTriggers(string $database, ?string $schema = null): array;
+
+    /**
+     * The routine's CREATE statement. Null when it does not exist; an empty string when
+     * it exists but the account may not read its body.
+     *
+     * @param  DatabaseObjectType  $kind  Procedure or Function.
+     *
+     * @throws DatabaseDriverException
+     */
+    public function getRoutineDefinition(string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string;
+
+    /**
+     * The trigger's CREATE statement, or null when it does not exist.
+     *
+     * @throws DatabaseDriverException
+     */
+    public function getTriggerDefinition(string $database, ?string $schema, string $table, string $name): ?string;
 }

@@ -77,4 +77,19 @@ describe('useExplorerTree', () => {
         tree.query.value = '';
         expect(tree.rows.value.map((row) => row.node.id)).toEqual(['a', 'b']);
     });
+
+    it('reset forgets a branch without reloading it', async () => {
+        const { tree, loader } = setup();
+        const shop = tree.rows.value[0]!.node;
+
+        await tree.expand(shop);
+        tree.reset('a');
+
+        expect(tree.rows.value.map((row) => row.node.id)).toEqual(['a', 'b']);
+        expect(tree.isLoaded('a')).toBe(false);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        await tree.expand(shop);
+        expect(loader).toHaveBeenCalledTimes(2);
+    });
 });

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Presenters;
 
 use App\Data\Database\Connection\ConnectionTestResult;
+use App\Enums\DatabaseObjectType;
 use App\Models\ConnectionProfile;
 use App\Models\User;
 use App\Services\Database\DatabaseConnectionRegistry;
@@ -31,6 +32,9 @@ final class ConnectionProfilePresenter
             'folder' => $profile->folder,
             'type' => $profile->type->value,
             'engineLabel' => $profile->type->label(),
+            // Explorer: whether databases contain schemas (PostgreSQL) or objects directly.
+            'supportsSchemas' => $profile->type->supportsSchemas(),
+            'objectTypes' => array_map(static fn (DatabaseObjectType $type): string => $type->value, $profile->type->explorerObjectTypes()),
             'host' => $profile->host,
             'port' => $profile->port,
             'effectivePort' => $profile->type->isFileBased() ? null : ($profile->port ?? $profile->type->defaultPort()),

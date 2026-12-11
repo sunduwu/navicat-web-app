@@ -206,6 +206,7 @@ export const useConnectionsStore = defineStore('connections', () => {
         hydrate,
         byId,
         refresh,
+        refreshOne,
         connect,
         reconnect,
         disconnect,

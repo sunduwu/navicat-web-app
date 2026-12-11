@@ -73,6 +73,26 @@ export function useExplorerTree(roots: Ref<ExplorerNode[]>, loadChildren: Explor
         }
     }
 
+    /**
+     * Forget a node's loaded descendants and collapse it, without reloading (e.g. after
+     * disconnecting: re-expanding must fetch again rather than show stale objects).
+     */
+    function reset(nodeId: string): void {
+        const stack = [...(children.get(nodeId) ?? [])];
+
+        while (stack.length > 0) {
+            const descendant = stack.pop()!;
+            stack.push(...(children.get(descendant.id) ?? []));
+            children.delete(descendant.id);
+            expanded.delete(descendant.id);
+            errors.delete(descendant.id);
+        }
+
+        children.delete(nodeId);
+        expanded.delete(nodeId);
+        errors.delete(nodeId);
+    }
+
     function collapseAll(): void {
         expanded.clear();
     }
@@ -145,6 +165,7 @@ export function useExplorerTree(roots: Ref<ExplorerNode[]>, loadChildren: Explor
         collapse,
         toggle,
         refresh,
+        reset,
         collapseAll,
         isLoaded: (id: string) => children.has(id),
     };

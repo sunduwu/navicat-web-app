@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
+use App\Http\Controllers\Api\ExplorerController;
 use App\Models\ConnectionProfile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -48,5 +49,18 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         });
 
         Route::post('disconnect', [ConnectionSessionController::class, 'disconnect'])->name('connections.disconnect');
+
+        // Database explorer (read-only metadata). Object names are query parameters.
+        Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {
+            Route::get('databases', [ExplorerController::class, 'databases'])->name('databases');
+            Route::get('schemas', [ExplorerController::class, 'schemas'])->name('schemas');
+            Route::get('objects', [ExplorerController::class, 'objects'])->name('objects');
+            Route::get('routines', [ExplorerController::class, 'routines'])->name('routines');
+            Route::get('triggers', [ExplorerController::class, 'triggers'])->name('triggers');
+            Route::get('structure', [ExplorerController::class, 'structure'])->name('structure');
+            Route::get('definition', [ExplorerController::class, 'definition'])->name('definition');
+            Route::get('search', [ExplorerController::class, 'search'])->middleware('throttle:database-search')->name('search');
+            Route::post('refresh', [ExplorerController::class, 'refresh'])->name('refresh');
+        });
     });
 });

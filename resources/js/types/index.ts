@@ -1,3 +1,5 @@
+import type { ExplorerObjectType } from '@/types/explorer';
+
 /**
  * Shared server ↔ client contracts. Keep in sync with HandleInertiaRequests::share()
  * and the controllers that render each page.
@@ -85,6 +87,10 @@ export interface ConnectionProfile {
     folder: string | null;
     type: string;
     engineLabel: string;
+    /** Explorer: databases contain schemas (PostgreSQL) instead of objects directly. */
+    supportsSchemas: boolean;
+    /** Explorer: the object groups this engine shows, in display order. */
+    objectTypes: ExplorerObjectType[];
     host: string | null;
     port: number | null;
     effectivePort: number | null;

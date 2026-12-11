@@ -47,6 +47,17 @@ return Application::configure(basePath: dirname(__DIR__))
             RateLimiter::for('database-connect', fn (Request $request): Limit => Limit::perMinute(
                 max(1, (int) config('database-connections.connect_attempts_per_minute', 20)),
             )->by('db-connect:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
+            // Explorer metadata reads (each may open a connection when not cached).
+            RateLimiter::for('database-metadata', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.metadata_requests_per_minute', 240)),
+            )->by('db-metadata:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
+            // Database-wide object searches: one request may read every schema's
+            // catalogue (once per cache lifetime), so they get a tighter budget.
+            RateLimiter::for('database-search', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.metadata_searches_per_minute', 30)),
+            )->by('db-search:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {

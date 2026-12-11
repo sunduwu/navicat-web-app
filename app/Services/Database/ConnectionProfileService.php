@@ -33,6 +33,7 @@ final class ConnectionProfileService
         private readonly DatabaseConnectionRegistry $registry,
         private readonly ConnectionConfigFactory $configs,
         private readonly AuditLogger $audit,
+        private readonly MetadataCache $metadataCache,
     ) {}
 
     /**
@@ -95,6 +96,8 @@ final class ConnectionProfileService
     {
         $this->connections->disconnect($profile->connectionKey());
         $this->registry->markDisconnected($actor->id, $profile->id);
+
+        $this->metadataCache->forget($actor->id, $profile->id);
 
         $context = $this->auditContext($profile);
         $profile->delete();
@@ -178,6 +181,8 @@ final class ConnectionProfileService
             'server_version' => $result->serverVersion,
         ])->save();
 
+        // A fresh connection starts with fresh metadata (the schema may have changed).
+        $this->metadataCache->flush($actor->id, $profile->id);
         $this->audit->record('connection.connected', $actor, $this->auditContext($profile));
 
         return $this->registry->markConnected($actor->id, $profile, $result->serverVersion, $result->encrypted);

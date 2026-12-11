@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Eye, KeyRound, Link2, LoaderCircle, Plug, RefreshCw, Table2, TriangleAlert } from 'lucide-vue-next';
+import { Eye, KeyRound, Link2, LoaderCircle, Plug, RefreshCw, Rows3, Table2, TriangleAlert } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { structureParams, useObjectTabs } from '@/composables/useObjectTabs';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
@@ -14,7 +14,7 @@ const props = defineProps<{ tab: WorkspaceTab }>();
 type Section = 'columns' | 'indexes' | 'foreignKeys';
 
 const store = useConnectionsStore();
-const { openStructure } = useObjectTabs();
+const { openStructure, openData } = useObjectTabs();
 
 const params = computed(() => structureParams(props.tab.params));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
@@ -125,8 +125,18 @@ function openReferenced(reference: { name: string; schema: string | null; databa
                 </p>
             </div>
             <button
+                v-if="params"
                 type="button"
-                class="ml-auto flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
+                class="ml-auto flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover"
+                title="Browse and edit the rows"
+                @click="openData({ connectionId: params.connectionId, database: params.database, schema: params.schema, object: params.table, objectKind: params.objectKind ?? 'table' })"
+            >
+                <Rows3 class="size-3.5" /> Open Data
+            </button>
+            <button
+                type="button"
+                class="flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
+                :class="params ? '' : 'ml-auto'"
                 :disabled="loading"
                 title="Reload from the server"
                 @click="load(true)"

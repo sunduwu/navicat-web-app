@@ -46,6 +46,15 @@ return [
         'saved_queries_limit' => (int) env('DB_CONNECTIONS_EDITOR_SAVED_LIMIT', 500),
     ],
 
+    // Table data viewer (Phase 5): rows per page, edits applied at once, filter size.
+    'data' => [
+        'default_page_size' => (int) env('DB_CONNECTIONS_DATA_PAGE_SIZE', 500),
+        'max_page_size' => (int) env('DB_CONNECTIONS_DATA_MAX_PAGE_SIZE', 5000),
+        'max_changes' => (int) env('DB_CONNECTIONS_DATA_MAX_CHANGES', 1000),
+        'max_filter_conditions' => (int) env('DB_CONNECTIONS_DATA_MAX_FILTER_CONDITIONS', 20),
+        'requests_per_minute' => (int) env('DB_CONNECTIONS_DATA_REQUESTS', 120),
+    ],
+
     // A reused connection idle for longer than this is pinged before use and reopened if dead.
     'ping_after_idle_seconds' => (int) env('DB_CONNECTIONS_PING_AFTER_IDLE', 30),
 

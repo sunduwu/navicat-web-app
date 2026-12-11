@@ -5,14 +5,20 @@ declare(strict_types=1);
 namespace Tests\Fixtures\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RecordEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
+use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
+use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
+use App\Data\Database\Records\BoundStatement;
+use App\Data\Database\Records\RowChange;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
 use App\Exceptions\Database\NotConnectedException;
@@ -22,8 +28,29 @@ use Throwable;
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface
+abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterface
 {
+    /** @var list<TableInfo> What getTables() reports (any database and schema). */
+    public static array $tables = [];
+
+    /** @var list<ColumnInfo> What getColumns() reports (any table). */
+    public static array $columns = [];
+
+    /** @var list<IndexInfo> What getIndexes() reports (any table). */
+    public static array $indexes = [];
+
+    /** What getTableData() returns. */
+    public static ?QueryResult $tableData = null;
+
+    /** @var list<TableDataRequest> */
+    public static array $tableDataRequests = [];
+
+    /** Rows each row change statement reports as affected, unless scripted in $queryResults. */
+    public static int $changeAffected = 1;
+
+    /** What countRowsWithKey() reports. */
+    public static int $keyCount = 1;
+
     /** @var list<string> */
     public static array $log = [];
 
@@ -61,11 +88,18 @@ abstract class FakeDriver implements DatabaseDriverInterface
         self::$failConnectWith = null;
         self::$pingResult = true;
         self::$lastConfig = null;
+        self::$tables = [];
+        self::$columns = [];
+        self::$indexes = [];
+        self::$tableData = null;
+        self::$tableDataRequests = [];
+        self::$changeAffected = 1;
+        self::$keyCount = 1;
     }
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing]);
     }
 
     public function connect(ConnectionConfig $config): void
@@ -127,17 +161,17 @@ abstract class FakeDriver implements DatabaseDriverInterface
 
     public function getTables(string $database, ?string $schema = null): array
     {
-        return [];
+        return self::$tables;
     }
 
     public function getColumns(TableReference $table): array
     {
-        return [];
+        return self::$columns;
     }
 
     public function getIndexes(TableReference $table): array
     {
-        return [];
+        return self::$indexes;
     }
 
     public function getForeignKeys(TableReference $table): array
@@ -178,7 +212,7 @@ abstract class FakeDriver implements DatabaseDriverInterface
             self::$transactionOpen = false;
         }
 
-        $outcome = self::$queryResults[$sql] ?? QueryResult::affected(0, 0.0);
+        $outcome = self::$queryResults[$sql] ?? QueryResult::affected($keyword === 'CHANGE' ? self::$changeAffected : 0, 0.0);
 
         if ($outcome instanceof Throwable) {
             throw $outcome;
@@ -218,8 +252,43 @@ abstract class FakeDriver implements DatabaseDriverInterface
     public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult
     {
         $this->ensureConnected();
+        self::$tableDataRequests[] = $request;
 
-        return new QueryResult([], [], 0.0);
+        return self::$tableData ?? new QueryResult([], [], 0.0);
+    }
+
+    /**
+     * "CHANGE <type> <table> <key and values as JSON>": recorded in $executed when run.
+     */
+    public function rowChangeStatement(TableReference $table, RowChange $change): BoundStatement
+    {
+        return new BoundStatement(sprintf('CHANGE %s %s %s', $change->type->value, $table->name, json_encode([$change->key, $change->values])), []);
+    }
+
+    public function rowChangePreview(TableReference $table, RowChange $change): string
+    {
+        return 'PREVIEW '.$this->rowChangeStatement($table, $change)->sql;
+    }
+
+    public function countRowsWithKey(TableReference $table, array $key, QueryOptions $options): int
+    {
+        self::$log[] = 'count-key';
+
+        return self::$keyCount;
+    }
+
+    public function beginTransaction(): void
+    {
+        $this->ensureConnected();
+        self::$log[] = 'begin';
+        self::$transactionOpen = true;
+    }
+
+    public function commitTransaction(): void
+    {
+        $this->ensureConnected();
+        self::$log[] = 'commit';
+        self::$transactionOpen = false;
     }
 
     public function quoteIdentifier(string $identifier): string

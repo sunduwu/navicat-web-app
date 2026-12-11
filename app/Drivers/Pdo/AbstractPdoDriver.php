@@ -5,21 +5,28 @@ declare(strict_types=1);
 namespace App\Drivers\Pdo;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RecordEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Query\FilterCondition;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\ResultColumn;
 use App\Data\Database\Query\TableDataRequest;
+use App\Data\Database\Records\BoundStatement;
+use App\Data\Database\Records\RowChange;
 use App\Enums\DriverFeature;
+use App\Enums\FilterOperator;
+use App\Enums\RowChangeType;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
 use App\Exceptions\Database\UnsupportedFeatureException;
+use Closure;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -34,7 +41,7 @@ use Throwable;
  * is implemented by the concrete driver. Adding a new PDO engine means writing one
  * subclass; existing drivers are not touched.
  */
-abstract class AbstractPdoDriver implements DatabaseDriverInterface
+abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEditorInterface
 {
     protected ?PDO $pdo = null;
 
@@ -236,15 +243,18 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface
         }
 
         $selected = $request->columns ?? $columns;
+        $filtered = array_map(static fn (FilterCondition $condition): string => $condition->column, $request->filter->conditions ?? []);
 
-        foreach ([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy)] as $name) {
+        foreach ([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy), ...$filtered] as $name) {
             if (! in_array($name, $columns, true)) {
                 throw new QueryExecutionException(sprintf('Unknown column "%s".', $name));
             }
         }
 
         $from = $this->qualifiedTableName($table);
-        $sql = 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$from;
+        $bindings = [];
+        $where = $this->whereClause($request, $columns, $bindings);
+        $sql = 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$from.$where;
 
         if ($request->orderBy !== []) {
             $sql .= ' ORDER BY '.implode(', ', array_map(
@@ -253,10 +263,11 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface
             ));
         }
 
+        // One row more than the page: "truncated" then means there is a next page.
         $sql .= ' LIMIT ? OFFSET ?';
 
         $options ??= new QueryOptions(maxRows: $request->perPage, timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
-        $page = $this->executeQuery($sql, [$request->perPage, $request->offset()], new QueryOptions(
+        $page = $this->executeQuery($sql, [...$bindings, $request->perPage + 1, $request->offset()], new QueryOptions(
             maxRows: min($request->perPage, $options->maxRows),
             timeoutSeconds: $options->timeoutSeconds,
             readOnly: $options->readOnly,
@@ -266,7 +277,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface
             return $page;
         }
 
-        $count = $this->executeQuery('SELECT COUNT(*) FROM '.$from, [], new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
+        $count = $this->executeQuery('SELECT COUNT(*) FROM '.$from.$where, $bindings, new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
 
         return new QueryResult(
             $page->columns,
@@ -277,6 +288,228 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface
             is_numeric($count->rows[0][0] ?? null) ? (int) $count->rows[0][0] : null,
             $page->messages,
         );
+    }
+
+    public function rowChangeStatement(TableReference $table, RowChange $change): BoundStatement
+    {
+        $bindings = [];
+        $sql = $this->buildRowChange($table, $change, static function (bool|int|float|string|null $value) use (&$bindings): string {
+            $bindings[] = $value;
+
+            return '?';
+        });
+
+        return new BoundStatement($sql, $bindings);
+    }
+
+    public function rowChangePreview(TableReference $table, RowChange $change): string
+    {
+        return $this->buildRowChange($table, $change, $this->literal(...)).';';
+    }
+
+    public function countRowsWithKey(TableReference $table, array $key, QueryOptions $options): int
+    {
+        $bindings = [];
+        $where = $this->keyCondition($key, static function (bool|int|float|string|null $value) use (&$bindings): string {
+            $bindings[] = $value;
+
+            return '?';
+        });
+        $result = $this->executeQuery('SELECT COUNT(*) FROM '.$this->qualifiedTableName($table).' WHERE '.$where, $bindings, new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
+        $count = $result->rows[0][0] ?? null;
+
+        return is_numeric($count) ? (int) $count : 0;
+    }
+
+    public function beginTransaction(): void
+    {
+        try {
+            $this->pdo()->exec($this->beginTransactionSql());
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+    }
+
+    public function commitTransaction(): void
+    {
+        try {
+            $this->pdo()->exec('COMMIT');
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+    }
+
+    /**
+     * The statement that opens a transaction in this engine.
+     */
+    protected function beginTransactionSql(): string
+    {
+        return 'BEGIN';
+    }
+
+    /**
+     * An INSERT that gives every column its default.
+     */
+    protected function insertDefaultsSql(string $qualifiedTable): string
+    {
+        return 'INSERT INTO '.$qualifiedTable.' DEFAULT VALUES';
+    }
+
+    /**
+     * The column as text, for "contains" filters and the search (any column type).
+     */
+    protected function textExpression(string $quotedColumn): string
+    {
+        return 'CAST('.$quotedColumn.' AS TEXT)';
+    }
+
+    /**
+     * A LIKE match of a text expression against one bound pattern, case-insensitive
+     * where the engine can do it simply. "!" escapes the pattern's wildcards.
+     */
+    protected function likeCondition(string $textExpression, bool $negate = false): string
+    {
+        return $textExpression.($negate ? ' NOT LIKE ' : ' LIKE ')."? ESCAPE '!'";
+    }
+
+    /**
+     * A value written as an SQL literal of this engine (SQL preview only).
+     */
+    protected function literal(bool|int|float|string|null $value): string
+    {
+        return match (true) {
+            $value === null => 'NULL',
+            is_bool($value) => $value ? 'TRUE' : 'FALSE',
+            is_int($value) => (string) $value,
+            is_float($value) => is_finite($value) ? var_export($value, true) : $this->pdo()->quote((string) $value),
+            default => $this->pdo()->quote($value),
+        };
+    }
+
+    /**
+     * WHERE clause for the filter and the search ('' when there is neither), adding
+     * their values to $bindings in order.
+     *
+     * @param  list<string>  $columns  Every column of the table (the search looks in all of them).
+     * @param  list<scalar|null>  $bindings
+     */
+    private function whereClause(TableDataRequest $request, array $columns, array &$bindings): string
+    {
+        $parts = [];
+
+        if ($request->filter !== null && ! $request->filter->isEmpty()) {
+            $conditions = [];
+
+            foreach ($request->filter->conditions as $condition) {
+                $conditions[] = $this->filterCondition($condition, $bindings);
+            }
+
+            $parts[] = '('.implode($request->filter->matchAll ? ' AND ' : ' OR ', $conditions).')';
+        }
+
+        $search = $request->searchText();
+
+        if ($search !== null) {
+            $matches = [];
+
+            foreach ($columns as $column) {
+                $matches[] = $this->likeCondition($this->textExpression($this->quoteIdentifier($column)));
+                $bindings[] = '%'.self::escapeLike($search).'%';
+            }
+
+            $parts[] = '('.implode(' OR ', $matches).')';
+        }
+
+        return $parts === [] ? '' : ' WHERE '.implode(' AND ', $parts);
+    }
+
+    /**
+     * @param  list<scalar|null>  $bindings
+     */
+    private function filterCondition(FilterCondition $condition, array &$bindings): string
+    {
+        $column = $this->quoteIdentifier($condition->column);
+        $value = (string) $condition->value;
+        $compare = static function (string $operator) use ($column, $value, &$bindings): string {
+            $bindings[] = $value;
+
+            return $column.' '.$operator.' ?';
+        };
+        $like = function (string $pattern, bool $negate = false) use ($column, &$bindings): string {
+            $bindings[] = $pattern;
+
+            return $this->likeCondition($this->textExpression($column), $negate);
+        };
+
+        return match ($condition->operator) {
+            FilterOperator::Equals => $compare('='),
+            FilterOperator::NotEquals => $compare('<>'),
+            FilterOperator::LessThan => $compare('<'),
+            FilterOperator::LessOrEqual => $compare('<='),
+            FilterOperator::GreaterThan => $compare('>'),
+            FilterOperator::GreaterOrEqual => $compare('>='),
+            FilterOperator::Contains => $like('%'.self::escapeLike($value).'%'),
+            FilterOperator::NotContains => $like('%'.self::escapeLike($value).'%', true),
+            FilterOperator::StartsWith => $like(self::escapeLike($value).'%'),
+            FilterOperator::EndsWith => $like('%'.self::escapeLike($value)),
+            FilterOperator::IsNull => $column.' IS NULL',
+            FilterOperator::IsNotNull => $column.' IS NOT NULL',
+            FilterOperator::IsEmpty => $this->textExpression($column)." = ''",
+            FilterOperator::IsNotEmpty => $this->textExpression($column)." <> ''",
+        };
+    }
+
+    /**
+     * @param  Closure(bool|int|float|string|null): string  $param  Placeholder (or literal) for a value.
+     */
+    private function buildRowChange(TableReference $table, RowChange $change, Closure $param): string
+    {
+        $from = $this->qualifiedTableName($table);
+
+        return match ($change->type) {
+            RowChangeType::Insert => $change->values === []
+                ? $this->insertDefaultsSql($from)
+                : sprintf(
+                    'INSERT INTO %s (%s) VALUES (%s)',
+                    $from,
+                    implode(', ', array_map($this->quoteIdentifier(...), array_keys($change->values))),
+                    implode(', ', array_map($param, array_values($change->values))),
+                ),
+            RowChangeType::Update => sprintf(
+                'UPDATE %s SET %s WHERE %s',
+                $from,
+                implode(', ', array_map(
+                    fn (string $column, bool|int|float|string|null $value): string => $this->quoteIdentifier($column).' = '.$param($value),
+                    array_keys($change->values),
+                    array_values($change->values),
+                )),
+                $this->keyCondition($change->key, $param),
+            ),
+            RowChangeType::Delete => sprintf('DELETE FROM %s WHERE %s', $from, $this->keyCondition($change->key, $param)),
+        };
+    }
+
+    /**
+     * @param  array<string, scalar|null>  $key
+     * @param  Closure(bool|int|float|string|null): string  $param
+     */
+    private function keyCondition(array $key, Closure $param): string
+    {
+        $parts = [];
+
+        foreach ($key as $column => $value) {
+            $parts[] = $this->quoteIdentifier((string) $column).($value === null ? ' IS NULL' : ' = '.$param($value));
+        }
+
+        return implode(' AND ', $parts);
+    }
+
+    /**
+     * Escape LIKE wildcards with "!" (see likeCondition()).
+     */
+    private static function escapeLike(string $text): string
+    {
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $text);
     }
 
     public function quoteIdentifier(string $identifier): string

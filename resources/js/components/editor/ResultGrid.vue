@@ -7,7 +7,6 @@ import {
     RowSelectionModule,
     TooltipModule,
     ValidationModule,
-    themeQuartz,
     type CellContextMenuEvent,
     type CellKeyDownEvent,
     type ColDef,
@@ -18,6 +17,7 @@ import {
 import { AgGridVue } from 'ag-grid-vue3';
 import { ClipboardCopy, Copy, Rows3 } from 'lucide-vue-next';
 import { computed, shallowRef } from 'vue';
+import { gridTheme } from '@/components/datagrid/gridTheme';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useMessagesStore } from '@/stores/messages';
 import type { CellValue, ResultColumnMeta } from '@/types/query';
@@ -47,28 +47,7 @@ const messages = useMessagesStore();
 const contextMenu = useContextMenu();
 const api = shallowRef<GridApi<GridRow> | null>(null);
 
-/** Colours come from the app's design tokens, so the grid follows the light/dark theme. */
-const theme = themeQuartz.withParams({
-    backgroundColor: 'var(--c-surface)',
-    foregroundColor: 'var(--c-fg)',
-    headerBackgroundColor: 'var(--c-surface-2)',
-    headerTextColor: 'var(--c-fg-muted)',
-    borderColor: 'var(--c-border)',
-    accentColor: 'var(--c-accent)',
-    rowHoverColor: 'var(--c-hover)',
-    selectedRowBackgroundColor: 'var(--c-selected)',
-    oddRowBackgroundColor: 'var(--c-surface)',
-    fontFamily: 'var(--font-mono)',
-    headerFontFamily: 'var(--font-sans)',
-    fontSize: 12,
-    headerFontSize: 11.5,
-    rowHeight: 24,
-    headerHeight: 28,
-    cellHorizontalPadding: 8,
-    wrapperBorderRadius: 0,
-    borderRadius: 2,
-    wrapperBorder: false,
-});
+const theme = gridTheme;
 
 const rowData = computed<GridRow[]>(() => props.rows.map((values, index) => ({ n: index + 1, values })));
 

@@ -5,7 +5,7 @@
  * Later phases add 'table-data' (Phase 5) and 'table-designer' (Phase 6) by extending this
  * list and the component registry.
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

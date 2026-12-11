@@ -2,9 +2,10 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status:** Phase 1 (Foundation) is complete and Phase 2 (Database Connectivity) is implemented.
+**Status:** Phases 1 (Foundation) and 2 (Database Connectivity) are complete; Phase 3 (Database Explorer) is implemented.
 
 - Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
+- Phase 3 adds the lazily loaded database explorer (databases, schemas, tables, views, procedures, functions, triggers) with a metadata cache and database-wide object search, a Structure tab for columns, indexes and foreign keys, and a Definition tab for routine and trigger source. See [docs/phase-3-database-explorer.md](docs/phase-3-database-explorer.md).
 - Verification is still incomplete: the PostgreSQL driver tests are pending, and MySQL has only been tested against MariaDB (see Known limitations there).
 
 ## Stack

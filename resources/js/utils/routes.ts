@@ -14,5 +14,7 @@ export const routes = {
         connections: () => '/connections',
         connection: (id: number) => `/connections/${encodeURIComponent(String(id))}`,
         testSettings: () => '/connections/test',
+        explorer: (id: number, endpoint: 'databases' | 'schemas' | 'objects' | 'routines' | 'triggers' | 'structure' | 'definition' | 'search' | 'refresh') =>
+            `/connections/${encodeURIComponent(String(id))}/explorer/${endpoint}`,
     },
 } as const;

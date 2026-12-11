@@ -10,8 +10,10 @@ use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\ForeignKeyInfo;
 use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Metadata\TriggerInfo;
 use App\Data\Database\Query\QueryOptions;
 use App\Drivers\Pdo\AbstractPdoDriver;
 use App\Enums\DatabaseObjectType;
@@ -22,6 +24,8 @@ use App\Exceptions\Database\AuthenticationFailedException;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
+use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Database\QueryTimeoutException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 use PDOException;
@@ -231,6 +235,108 @@ class MySqlDriver extends AbstractPdoDriver
         return $result;
     }
 
+    public function getRoutines(string $database, ?string $schema = null): array
+    {
+        $rows = $this->select(
+            'SELECT ROUTINE_NAME AS name, ROUTINE_TYPE AS type, DTD_IDENTIFIER AS returns, ROUTINE_BODY AS language,
+                    ROUTINE_COMMENT AS comment
+             FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?
+             ORDER BY ROUTINE_NAME, ROUTINE_TYPE',
+            [$database],
+        );
+        $arguments = $this->routineArguments($database);
+
+        return array_map(function (array $row) use ($arguments): RoutineInfo {
+            $isFunction = strtoupper((string) $row['type']) === 'FUNCTION';
+            $name = (string) $row['name'];
+
+            return new RoutineInfo(
+                name: $name,
+                schema: null,
+                kind: $isFunction ? DatabaseObjectType::Function : DatabaseObjectType::Procedure,
+                specificName: $name,
+                arguments: implode(', ', $arguments[($isFunction ? 'FUNCTION' : 'PROCEDURE').':'.$name] ?? []),
+                returnType: $isFunction ? $this->nullableString($row['returns']) : null,
+                language: $this->nullableString($row['language']),
+                comment: $this->nullableString($row['comment']),
+            );
+        }, $rows);
+    }
+
+    public function getTriggers(string $database, ?string $schema = null): array
+    {
+        $rows = $this->select(
+            'SELECT TRIGGER_NAME AS name, EVENT_OBJECT_TABLE AS table_name, ACTION_TIMING AS timing, EVENT_MANIPULATION AS event
+             FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?
+             ORDER BY TRIGGER_NAME',
+            [$database],
+        );
+
+        return array_map(fn (array $row): TriggerInfo => new TriggerInfo(
+            name: (string) $row['name'],
+            schema: null,
+            table: (string) $row['table_name'],
+            timing: $this->nullableString($row['timing']),
+            events: [strtoupper((string) $row['event'])],
+        ), $rows);
+    }
+
+    public function getRoutineDefinition(string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string
+    {
+        $type = $kind === DatabaseObjectType::Function ? 'FUNCTION' : 'PROCEDURE';
+
+        $exists = $this->select(
+            'SELECT 1 AS found FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?',
+            [$database, $specificName, $type],
+        );
+
+        if ($exists === []) {
+            return null;
+        }
+
+        try {
+            // Identifiers are quoted (SHOW cannot take bound parameters).
+            $rows = $this->select("SHOW CREATE {$type} ".$this->quoteIdentifier($database).'.'.$this->quoteIdentifier($specificName));
+        } catch (QueryTimeoutException $exception) {
+            throw $exception;
+        } catch (QueryExecutionException) {
+            // Refused by the server (privileges). Timeouts and lost connections
+            // (NotConnectedException) propagate: they must not be cached as "hidden".
+            return '';
+        }
+
+        $create = $rows[0]['Create '.ucfirst(strtolower($type))] ?? null;
+
+        // NULL when the account is neither the definer nor allowed to read routine bodies.
+        return is_string($create) ? $create : '';
+    }
+
+    public function getTriggerDefinition(string $database, ?string $schema, string $table, string $name): ?string
+    {
+        $rows = $this->select(
+            'SELECT ACTION_TIMING AS timing, EVENT_MANIPULATION AS event, ACTION_ORIENTATION AS orientation, ACTION_STATEMENT AS body
+             FROM information_schema.TRIGGERS
+             WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? AND TRIGGER_NAME = ?',
+            [$database, $table, $name],
+        );
+
+        if ($rows === []) {
+            return null;
+        }
+
+        $row = $rows[0];
+
+        return sprintf(
+            "CREATE TRIGGER %s %s %s ON %s FOR EACH %s\n%s",
+            $this->quoteIdentifier($name),
+            strtoupper((string) $row['timing']),
+            strtoupper((string) $row['event']),
+            $this->quoteIdentifier($table),
+            strtoupper((string) ($row['orientation'] ?? 'ROW')),
+            (string) $row['body'],
+        );
+    }
+
     protected function createPdo(ConnectionConfig $config): PDO
     {
         $this->assertSslSupported($config);
@@ -394,6 +500,37 @@ class MySqlDriver extends AbstractPdoDriver
         if (! in_array($mode, [SslMode::Disable, SslMode::Prefer], true)) {
             throw UnsupportedFeatureException::notYetAvailable('SSL/TLS for MySQL and MariaDB connections', 8);
         }
+    }
+
+    /**
+     * Argument lists of every routine in a database, keyed "PROCEDURE:name" /
+     * "FUNCTION:name" (one query instead of one per routine).
+     *
+     * @return array<string, list<string>>
+     */
+    private function routineArguments(string $database): array
+    {
+        $rows = $this->select(
+            'SELECT SPECIFIC_NAME AS name, ROUTINE_TYPE AS type, PARAMETER_MODE AS mode, PARAMETER_NAME AS parameter,
+                    DTD_IDENTIFIER AS data_type
+             FROM information_schema.PARAMETERS
+             WHERE SPECIFIC_SCHEMA = ? AND ORDINAL_POSITION > 0
+             ORDER BY SPECIFIC_NAME, ROUTINE_TYPE, ORDINAL_POSITION',
+            [$database],
+        );
+
+        $arguments = [];
+
+        foreach ($rows as $row) {
+            $key = strtoupper((string) $row['type']).':'.$row['name'];
+            $arguments[$key][] = trim(implode(' ', array_filter([
+                $this->nullableString($row['mode']),
+                $this->nullableString($row['parameter']),
+                $this->nullableString($row['data_type']),
+            ])));
+        }
+
+        return $arguments;
     }
 
     private function mysqlErrorNumber(PDOException $exception): ?int

@@ -9,9 +9,12 @@ use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\ForeignKeyInfo;
 use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\SchemaInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Metadata\TriggerInfo;
+use App\Enums\DatabaseObjectType;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Models\ConnectionProfile;
@@ -22,8 +25,8 @@ use App\Models\User;
  *
  * Callers must have authorized the user for the profile (ConnectionProfilePolicy).
  * The profile must be in the "connected" state for that user; the live connection is
- * (re)opened lazily for the current request. The explorer endpoints that expose this
- * are Phase 3; the service is used and tested now against real servers.
+ * (re)opened lazily for the current request. Exposed by the explorer API
+ * (ExplorerController), which caches the presented results in MetadataCache.
  */
 final class DatabaseMetadataService
 {
@@ -94,15 +97,62 @@ final class DatabaseMetadataService
     }
 
     /**
+     * @return list<RoutineInfo>
+     *
      * @throws DatabaseDriverException
      */
-    private function driver(User $user, ConnectionProfile $profile, ?string $database = null): DatabaseDriverInterface
+    public function routines(User $user, ConnectionProfile $profile, string $database, ?string $schema = null): array
+    {
+        return $this->driver($user, $profile, $database)->getRoutines($database, $schema);
+    }
+
+    /**
+     * @return list<TriggerInfo>
+     *
+     * @throws DatabaseDriverException
+     */
+    public function triggers(User $user, ConnectionProfile $profile, string $database, ?string $schema = null): array
+    {
+        return $this->driver($user, $profile, $database)->getTriggers($database, $schema);
+    }
+
+    /**
+     * @throws DatabaseDriverException
+     */
+    public function routineDefinition(User $user, ConnectionProfile $profile, string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string
+    {
+        return $this->driver($user, $profile, $database)->getRoutineDefinition($database, $schema, $kind, $specificName);
+    }
+
+    /**
+     * @throws DatabaseDriverException
+     */
+    public function triggerDefinition(User $user, ConnectionProfile $profile, string $database, ?string $schema, string $table, string $name): ?string
+    {
+        return $this->driver($user, $profile, $database)->getTriggerDefinition($database, $schema, $table, $name);
+    }
+
+    /**
+     * The profile must be connected for this user; records activity on it. Called
+     * before every metadata read, including reads answered from the cache.
+     *
+     * @throws NotConnectedException
+     */
+    public function ensureConnected(User $user, ConnectionProfile $profile): void
     {
         if (! $this->registry->isConnected($user->id, $profile)) {
             throw new NotConnectedException('Connect to this connection first.');
         }
 
         $this->registry->touch($user->id, $profile);
+    }
+
+    /**
+     * @throws DatabaseDriverException
+     */
+    private function driver(User $user, ConnectionProfile $profile, ?string $database = null): DatabaseDriverInterface
+    {
+        $this->ensureConnected($user, $profile);
 
         // Engines that bind a connection to one database (PostgreSQL) get a connection
         // per database; the others reuse the profile's connection.

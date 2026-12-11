@@ -159,9 +159,10 @@ final class DatabaseConnectionRegistry
 
     /**
      * Hash of every setting that affects the connection (the password through its
-     * ciphertext, which changes whenever the password is replaced).
+     * ciphertext, which changes whenever the password is replaced). Also keys the
+     * metadata cache, so editing a profile never serves metadata of the old server.
      */
-    private function settingsVersion(ConnectionProfile $profile): string
+    public function settingsVersion(ConnectionProfile $profile): string
     {
         $attributes = $profile->getAttributes();
 

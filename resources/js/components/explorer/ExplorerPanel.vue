@@ -2,7 +2,10 @@
 import { usePage } from '@inertiajs/vue3';
 import {
     Cable,
+    Copy,
     CopyPlus,
+    FileCode2,
+    FileSearch,
     ListCollapse,
     Pencil,
     Plug,
@@ -11,6 +14,8 @@ import {
     RefreshCw,
     RotateCw,
     Search,
+    Table2,
+    TextSearch,
     Trash2,
     Unplug,
     X,
@@ -19,16 +24,30 @@ import { computed, nextTick, ref, toRef, watch } from 'vue';
 import ConfirmDeleteConnectionDialog from '@/components/dialogs/ConfirmDeleteConnectionDialog.vue';
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue';
 import EngineStatusList from '@/components/explorer/EngineStatusList.vue';
+import ExplorerSearchResults from '@/components/explorer/ExplorerSearchResults.vue';
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue';
 import { useAppCommands } from '@/composables/useAppCommands';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useExplorerTree } from '@/composables/useExplorerTree';
+import { useObjectTabs } from '@/composables/useObjectTabs';
+import { explorerApi } from '@/services/explorer';
+import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import type { ConnectionProfile, DatabaseEngine } from '@/types';
-import type { ExplorerNode } from '@/types/explorer';
+import type { ExplorerLocation, ExplorerNode, SearchHit } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
+import {
+    connectionNodeId,
+    databaseNodes,
+    groupNodes,
+    groupSource,
+    objectNodes,
+    routineNodes,
+    schemaNodes,
+    triggerNodes,
+} from '@/utils/explorerNodes';
 
 const props = defineProps<{
     connections: ConnectionProfile[];
@@ -41,11 +60,13 @@ const messages = useMessagesStore();
 const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
+const { openStructure, openObject } = useObjectTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
 
 const searchInput = ref<HTMLInputElement | null>(null);
 const selectedId = ref<string | null>(null);
+const selectedNode = ref<ExplorerNode | null>(null);
 const refreshing = ref(false);
 
 watch(
@@ -54,9 +75,12 @@ watch(
     { immediate: true },
 );
 
-const nodeId = (profile: ConnectionProfile): string => `conn:${profile.id}`;
+const nodeId = (profile: ConnectionProfile): string => connectionNodeId(profile.id);
 const profileOf = (node: ExplorerNode): ConnectionProfile | undefined =>
     node.kind === 'connection' ? store.byId(Number(node.id.slice('conn:'.length))) : undefined;
+/** The connection any node belongs to. */
+const ownerOf = (node: ExplorerNode): ConnectionProfile | undefined =>
+    profileOf(node) ?? (node.location ? store.byId(node.location.connectionId) : undefined);
 
 function describe(profile: ConnectionProfile): string {
     const target = profile.filePath ?? `${profile.host}:${profile.effectivePort ?? ''}${profile.database ? `/${profile.database}` : ''}`;
@@ -77,6 +101,7 @@ const roots = computed<ExplorerNode[]>(() =>
         expandable: true,
         engine: profile.type,
         color: profile.color,
+        location: { connectionId: profile.id },
         detail: profile.folder ?? undefined,
         title: describe(profile),
         status: store.busy[profile.id]
@@ -90,26 +115,101 @@ const roots = computed<ExplorerNode[]>(() =>
 );
 
 /**
- * Expanding a connection connects to it (real server round-trip). Browsing databases
- * and objects is wired to the API in Phase 3; until then the node reports that.
+ * Lazily loads one level of the tree from the explorer API (CLAUDE.md §5):
+ * connection → databases → schemas (engines with schemas) → object groups → objects.
+ * Expanding a disconnected connection connects to it first (real server round-trip).
  */
 async function loadChildren(node: ExplorerNode): Promise<ExplorerNode[]> {
-    const profile = profileOf(node);
+    const profile = ownerOf(node);
+    const location = node.location;
 
-    if (profile && profile.state.status !== 'connected') {
-        const connected = await store.connect(profile.id);
-
-        if (!connected) {
-            throw new Error(store.byId(profile.id)?.lastError?.message ?? 'Could not connect.');
-        }
+    if (!profile || !location) {
+        return [];
     }
 
-    messages.push('info', 'Browsing databases and objects is available in Phase 3.');
+    try {
+        switch (node.kind) {
+            case 'connection':
+                if (profile.state.status !== 'connected' && !(await store.connect(profile.id))) {
+                    throw new Error(store.byId(profile.id)?.lastError?.message ?? 'Could not connect.');
+                }
 
-    return [];
+                return databaseNodes(profile, await explorerApi.databases(profile.id));
+            case 'database':
+                return profile.supportsSchemas
+                    ? schemaNodes(node, await explorerApi.schemas(profile.id, location.database!))
+                    : groupNodes(node, profile);
+            case 'schema':
+                return groupNodes(node, profile);
+            case 'object-group':
+                switch (groupSource(location.group!)) {
+                    case 'routines':
+                        return routineNodes(node, await explorerApi.routines(profile.id, location.database!, location.schema ?? null));
+                    case 'triggers':
+                        return triggerNodes(node, await explorerApi.triggers(profile.id, location.database!, location.schema ?? null));
+                    default:
+                        return objectNodes(node, await explorerApi.objects(profile.id, location.database!, location.schema ?? null));
+                }
+            default:
+                return [];
+        }
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_connected') {
+            // The session expired or was closed in another tab: show the real state.
+            await store.refreshOne(profile.id);
+        }
+
+        throw error;
+    }
 }
 
 const tree = useExplorerTree(toRef(() => roots.value), loadChildren);
+
+// Disconnecting (or an expired session) drops the loaded branch: re-expanding
+// connects again and reloads instead of showing stale objects.
+watch(
+    () => store.items.map((profile) => [profile.id, profile.state.status] as const),
+    (states) => {
+        for (const [id, status] of states) {
+            if (status !== 'connected' && tree.isLoaded(connectionNodeId(id))) {
+                tree.reset(connectionNodeId(id));
+            }
+        }
+    },
+);
+
+/**
+ * Refresh a node: clear the server's metadata cache for its connection, then reload the
+ * node's children (every level below is fetched again when expanded).
+ */
+async function refreshNode(node: ExplorerNode): Promise<void> {
+    const profile = ownerOf(node);
+
+    if (!profile) {
+        return;
+    }
+
+    try {
+        if (profile.state.status === 'connected') {
+            await explorerApi.refresh(profile.id);
+        }
+    } catch (error) {
+        messages.push('error', `${profile.name}: ${error instanceof Error ? error.message : 'Could not refresh.'}`);
+
+        return;
+    }
+
+    await tree.refresh(node);
+}
+
+async function copyName(node: ExplorerNode): Promise<void> {
+    try {
+        await navigator.clipboard.writeText(node.label);
+        messages.push('info', `Copied “${node.label}”.`);
+    } catch {
+        messages.push('error', 'The browser did not allow copying to the clipboard.');
+    }
+}
 
 watch(
     () => layout.explorerSearchFocusRequest,
@@ -139,6 +239,12 @@ function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
     const manageHint = canManage.value ? undefined : 'Requires the “Manage connections” permission';
 
     return [
+        ...(connected
+            ? [
+                  { type: 'item', id: 'conn-refresh', label: 'Refresh', icon: RefreshCw, disabled: busy, action: () => void refreshNode(rootNode(profile)) } as MenuEntry,
+                  { type: 'separator' } as MenuEntry,
+              ]
+            : []),
         connected
             ? { type: 'item', id: 'conn-disconnect', label: 'Disconnect', icon: Unplug, disabled: busy, action: () => void store.disconnect(profile.id) }
             : { type: 'item', id: 'conn-connect', label: 'Connect', icon: Plug, disabled: busy, action: () => void store.connect(profile.id) },
@@ -151,6 +257,10 @@ function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
     ];
 }
 
+function rootNode(profile: ConnectionProfile): ExplorerNode {
+    return roots.value.find((node) => node.id === nodeId(profile))!;
+}
+
 function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
     const profile = profileOf(node);
 
@@ -159,8 +269,45 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
         return;
     }
 
+    if (node.kind === 'table' || node.kind === 'view') {
+        contextMenu.show(event, [
+            { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, action: () => onOpen(node) },
+            { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
+        ]);
+
+        return;
+    }
+
+    if (node.kind === 'procedure' || node.kind === 'function' || node.kind === 'trigger') {
+        const location = node.location;
+
+        contextMenu.show(event, [
+            { type: 'item', id: 'object-definition', label: 'Open Definition', icon: FileCode2, action: () => onOpen(node) },
+            ...(node.kind === 'trigger' && location?.table
+                ? [
+                      {
+                          type: 'item',
+                          id: 'object-table',
+                          label: `Open Table “${location.table}”`,
+                          icon: Table2,
+                          action: () => openStructure({ ...location, object: location.table, objectKind: 'table' }),
+                      } as MenuEntry,
+                  ]
+                : []),
+            { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
+        ]);
+
+        return;
+    }
+
     contextMenu.show(event, [
-        { type: 'item', id: 'node-refresh', label: 'Refresh', icon: RefreshCw, action: () => void tree.refresh(node) },
+        { type: 'item', id: 'node-refresh', label: 'Refresh', icon: RefreshCw, action: () => void refreshNode(node) },
+        ...(node.kind === 'database' || node.kind === 'schema'
+            ? [{ type: 'item', id: 'node-search', label: 'Search Objects…', icon: TextSearch, action: () => void searchIn(node) } as MenuEntry]
+            : []),
+        ...(node.kind === 'object-group'
+            ? []
+            : [{ type: 'item', id: 'node-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) } as MenuEntry]),
     ]);
 }
 
@@ -180,7 +327,133 @@ function onBackgroundContextMenu(event: MouseEvent): void {
 function onOpen(node: ExplorerNode): void {
     if (node.expandable) {
         void tree.toggle(node);
+    } else if (node.location?.object !== undefined) {
+        openObject(node.location);
     }
+}
+
+function onSelect(node: ExplorerNode): void {
+    selectedId.value = node.id;
+    selectedNode.value = node;
+}
+
+/* ----- Server-side object search (one database, every schema and object kind) ----- */
+
+interface SearchScope {
+    connectionId: number;
+    database: string;
+    label: string;
+}
+
+/** The database of the selected node, if its connection is open. */
+const searchScope = computed<SearchScope | null>(() => {
+    const location = selectedNode.value?.location;
+    const profile = location ? store.byId(location.connectionId) : undefined;
+
+    if (!location?.database || !profile || profile.state.status !== 'connected') {
+        return null;
+    }
+
+    return { connectionId: location.connectionId, database: location.database, label: `${profile.name} › ${location.database}` };
+});
+
+const serverSearch = ref<{
+    scope: SearchScope;
+    query: string;
+    hits: SearchHit[];
+    truncated: boolean;
+    loading: boolean;
+    error: string | null;
+} | null>(null);
+
+let searchSequence = 0;
+
+async function runServerSearch(): Promise<void> {
+    const scope = searchScope.value;
+    const query = tree.query.value.trim();
+
+    if (!scope || query === '') {
+        return;
+    }
+
+    const sequence = ++searchSequence;
+    serverSearch.value = { scope, query, hits: [], truncated: false, loading: true, error: null };
+
+    try {
+        const result = await explorerApi.search(scope.connectionId, scope.database, query);
+
+        if (sequence === searchSequence) {
+            serverSearch.value = { scope, query, hits: result.results, truncated: result.truncated, loading: false, error: null };
+        }
+    } catch (error) {
+        if (sequence !== searchSequence) {
+            return;
+        }
+
+        serverSearch.value = { scope, query, hits: [], truncated: false, loading: false, error: error instanceof Error ? error.message : 'Search failed.' };
+
+        if (error instanceof ApiError && error.code === 'not_connected') {
+            await store.refreshOne(scope.connectionId);
+        }
+    }
+}
+
+function closeServerSearch(): void {
+    searchSequence++;
+    serverSearch.value = null;
+}
+
+// A different query (or clearing it) drops results that no longer match the box.
+watch(
+    () => tree.query.value.trim(),
+    (query) => {
+        if (serverSearch.value && serverSearch.value.query !== query) {
+            closeServerSearch();
+        }
+    },
+);
+
+// Results of a connection that was closed would only lead to "not connected" errors.
+watch(
+    () => (serverSearch.value ? store.byId(serverSearch.value.scope.connectionId)?.state.status : undefined),
+    (status) => {
+        if (serverSearch.value && status !== 'connected') {
+            closeServerSearch();
+        }
+    },
+);
+
+/** Context menu "Search Objects…": scope the search to this database and focus the box. */
+async function searchIn(node: ExplorerNode): Promise<void> {
+    onSelect(node);
+    await nextTick();
+    searchInput.value?.focus();
+    searchInput.value?.select();
+
+    if (tree.query.value.trim() !== '') {
+        await runServerSearch();
+    }
+}
+
+function openHit(hit: SearchHit): void {
+    const scope = serverSearch.value?.scope;
+
+    if (!scope) {
+        return;
+    }
+
+    const location: ExplorerLocation = {
+        connectionId: scope.connectionId,
+        database: scope.database,
+        schema: hit.schema,
+        object: hit.name,
+        objectKind: hit.type,
+        specificName: hit.specificName ?? undefined,
+        arguments: hit.type === 'procedure' || hit.type === 'function' ? hit.detail : null,
+        table: hit.table ?? undefined,
+    };
+
+    openObject(location);
 }
 </script>
 
@@ -231,8 +504,9 @@ function onOpen(node: ExplorerNode): void {
                     v-model="tree.query.value"
                     type="search"
                     placeholder="Search objects  ( / )"
-                    class="h-6 w-full rounded border border-line bg-surface-2 pr-6 pl-7 text-[12px] placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                    class="h-6 w-full rounded border border-line bg-surface-2 pr-6 pl-7 text-[12px] placeholder:text-fg-subtle focus:border-accent focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
                     @keydown.escape="tree.query.value = ''"
+                    @keydown.enter.prevent="runServerSearch"
                 />
                 <button
                     v-if="tree.query.value"
@@ -244,14 +518,43 @@ function onOpen(node: ExplorerNode): void {
                     <X class="size-3" />
                 </button>
             </label>
+            <template v-if="tree.query.value.trim() && !serverSearch">
+                <button
+                    v-if="searchScope"
+                    type="button"
+                    class="mt-1 flex h-6 w-full items-center gap-1.5 rounded px-1.5 text-left text-[11.5px] text-fg-muted hover:bg-hover hover:text-fg"
+                    data-testid="search-server"
+                    @click="runServerSearch"
+                >
+                    <TextSearch class="size-3.5 shrink-0" />
+                    <span class="truncate">Search all objects in {{ searchScope.database }}</span>
+                    <kbd class="ml-auto shrink-0 text-[10.5px] opacity-70">Enter</kbd>
+                </button>
+                <p v-else class="mt-1 px-1.5 text-[11px] leading-snug text-fg-subtle">
+                    Filtering loaded objects. Select a database of an open connection to search all of its objects.
+                </p>
+            </template>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-auto" @contextmenu="onBackgroundContextMenu">
+        <ExplorerSearchResults
+            v-if="serverSearch"
+            :scope="serverSearch.scope.label"
+            :query="serverSearch.query"
+            :hits="serverSearch.hits"
+            :truncated="serverSearch.truncated"
+            :loading="serverSearch.loading"
+            :error="serverSearch.error"
+            @open="openHit"
+            @close="closeServerSearch"
+        />
+
+        <div class="flex min-h-0 flex-1 flex-col overflow-hidden" @contextmenu="onBackgroundContextMenu">
             <ExplorerTree
                 v-if="tree.rows.value.length > 0"
+                class="min-h-0 flex-1"
                 :rows="tree.rows.value"
                 :selected-id="selectedId"
-                @select="selectedId = $event.id"
+                @select="onSelect"
                 @toggle="tree.toggle($event)"
                 @expand="tree.expand($event)"
                 @collapse="tree.collapse($event)"

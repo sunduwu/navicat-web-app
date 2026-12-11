@@ -22,11 +22,11 @@ const connected = computed(() => connectionsStore.items.filter((profile) => prof
 
 <template>
     <footer
-        class="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-chrome px-2 text-[11.5px] text-fg-muted select-none"
+        class="flex h-6 shrink-0 items-center gap-3 overflow-hidden border-t border-line bg-chrome px-2 text-[11.5px] whitespace-nowrap text-fg-muted select-none"
         role="status"
     >
         <span
-            class="flex items-center gap-1"
+            class="flex shrink-0 items-center gap-1"
             :title="connected.length > 0 ? connected.map((profile) => profile.name).join(', ') : 'Connect from the explorer'"
             data-testid="status-connections"
         >
@@ -37,10 +37,10 @@ const connected = computed(() => connectionsStore.items.filter((profile) => prof
             <template v-else>No active connection</template>
         </span>
         <span class="h-3 w-px bg-line" aria-hidden="true" />
-        <span>{{ workspace.tabs.length }} {{ workspace.tabs.length === 1 ? 'tab' : 'tabs' }}</span>
-        <span v-if="workspace.activeTab" class="truncate">· {{ workspace.activeTab.title }}</span>
+        <span class="shrink-0">{{ workspace.tabs.length }} {{ workspace.tabs.length === 1 ? 'tab' : 'tabs' }}</span>
+        <span v-if="workspace.activeTab" class="min-w-0 truncate">· {{ workspace.activeTab.title }}</span>
 
-        <div class="ml-auto flex items-center gap-3">
+        <div class="ml-auto flex shrink-0 items-center gap-3">
             <button
                 type="button"
                 class="flex items-center gap-1 rounded px-1 hover:bg-hover hover:text-fg"

@@ -51,4 +51,25 @@ describe('ExplorerTree', () => {
         expect(wrapper.emitted('toggle')?.[0]?.[0]).toMatchObject({ id: 'a' });
         expect(wrapper.emitted('select')).toBeUndefined();
     });
+
+    it('renders only a window of very large trees', () => {
+        const many: ExplorerRow[] = Array.from({ length: 5000 }, (_, index) => ({
+            node: { id: `t${index}`, label: `table_${index}`, kind: 'table', expandable: false },
+            depth: 1,
+            expanded: false,
+            loading: false,
+            error: null,
+            parentId: null,
+        }));
+
+        const wrapper = mount(ExplorerTree, { props: { rows: many, selectedId: null } });
+        const rendered = wrapper.findAll('[role="treeitem"]');
+
+        expect(rendered.length).toBeGreaterThan(0);
+        expect(rendered.length).toBeLessThan(200);
+        // The scroll area still has the height of every row.
+        expect(wrapper.find('[role="tree"] > div').attributes('style')).toContain(`height: ${5000 * 22}px`);
+        // Exactly one rendered row is tabbable (roving tabindex).
+        expect(rendered.filter((item) => item.attributes('tabindex') === '0')).toHaveLength(1);
+    });
 });

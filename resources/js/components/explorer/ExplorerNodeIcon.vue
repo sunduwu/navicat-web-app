@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Braces, CalendarClock, Database, Eye, Folder, FolderOpen, Hash, Layers, Server, Table2, Zap } from 'lucide-vue-next';
+import { Braces, CalendarClock, Database, Eye, Folder, FolderOpen, Hash, Layers, Server, SquareFunction, SquareTerminal, Table2, Zap } from 'lucide-vue-next';
 import { computed, type Component } from 'vue';
 import type { ExplorerNode } from '@/types/explorer';
 
@@ -24,6 +24,10 @@ const icon = computed<Component>(() => {
             return Eye;
         case 'routine':
             return Braces;
+        case 'procedure':
+            return SquareTerminal;
+        case 'function':
+            return SquareFunction;
         case 'trigger':
             return Zap;
         case 'event':

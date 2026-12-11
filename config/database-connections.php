@@ -81,6 +81,19 @@ return [
     */
     'session_idle_minutes' => (int) env('DB_CONNECTIONS_SESSION_IDLE_MINUTES', 60),
 
+    /*
+    | Explorer metadata (databases, schemas, objects, table structure) is cached per
+    | user and connection for this many seconds; 0 disables caching. Refreshing a node
+    | in the explorer bypasses the cache, and (re)connecting clears it.
+    */
+    'metadata_cache_seconds' => (int) env('DB_CONNECTIONS_METADATA_CACHE_SECONDS', 300),
+
+    // Per-user rate limit for explorer metadata requests.
+    'metadata_requests_per_minute' => (int) env('DB_CONNECTIONS_METADATA_REQUESTS', 240),
+
+    // Per-user rate limit for database-wide object searches (each may read many schemas).
+    'metadata_searches_per_minute' => (int) env('DB_CONNECTIONS_METADATA_SEARCHES', 30),
+
     // Per-user rate limit for test/connect requests (each one opens a network connection).
     'connect_attempts_per_minute' => (int) env('DB_CONNECTIONS_CONNECT_ATTEMPTS', 20),
 

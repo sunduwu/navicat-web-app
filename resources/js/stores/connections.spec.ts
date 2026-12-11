@@ -31,6 +31,8 @@ function profile(overrides: Partial<ConnectionProfile> = {}): ConnectionProfile 
         folder: null,
         type: 'mariadb',
         engineLabel: 'MariaDB',
+        supportsSchemas: false,
+        objectTypes: ['table', 'view', 'procedure', 'function', 'trigger'],
         host: '127.0.0.1',
         port: 3307,
         effectivePort: 3307,

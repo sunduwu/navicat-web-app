@@ -12,6 +12,7 @@ use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
+use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
 use App\Exceptions\Database\NotConnectedException;
 use Throwable;
@@ -121,6 +122,26 @@ abstract class FakeDriver implements DatabaseDriverInterface
     public function getForeignKeys(TableReference $table): array
     {
         return [];
+    }
+
+    public function getRoutines(string $database, ?string $schema = null): array
+    {
+        return [];
+    }
+
+    public function getTriggers(string $database, ?string $schema = null): array
+    {
+        return [];
+    }
+
+    public function getRoutineDefinition(string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string
+    {
+        return null;
+    }
+
+    public function getTriggerDefinition(string $database, ?string $schema, string $table, string $name): ?string
+    {
+        return null;
     }
 
     public function executeQuery(string $sql, array $bindings = [], ?QueryOptions $options = null): QueryResult

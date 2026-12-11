@@ -80,6 +80,15 @@
 }
 
 @layer base {
+    /* SQL and identifiers must show the characters typed: no "<=" → "≤" ligatures. */
+    .font-mono,
+    code,
+    kbd,
+    pre {
+        font-variant-ligatures: none;
+        font-feature-settings: 'calt' 0, 'liga' 0;
+    }
+
     html,
     body,
     #app {

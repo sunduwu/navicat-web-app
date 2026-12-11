@@ -10,9 +10,11 @@ use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\ForeignKeyInfo;
 use App\Data\Database\Metadata\IndexInfo;
+use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\SchemaInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Metadata\TriggerInfo;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Drivers\Pdo\AbstractPdoDriver;
@@ -304,6 +306,115 @@ class PostgreSqlDriver extends AbstractPdoDriver
         return $result;
     }
 
+    public function getRoutines(string $database, ?string $schema = null): array
+    {
+        $this->assertCurrentDatabase($database);
+        $schema ??= $this->currentSchema;
+        $kind = $this->routineKindExpression();
+
+        $rows = $this->select(
+            "SELECT p.oid::text AS oid, p.proname AS name, {$kind} AS kind,
+                    pg_get_function_identity_arguments(p.oid) AS arguments,
+                    CASE WHEN {$kind} = 'f' THEN pg_get_function_result(p.oid) END AS returns,
+                    l.lanname AS language, obj_description(p.oid, 'pg_proc') AS comment
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             JOIN pg_language l ON l.oid = p.prolang
+             WHERE n.nspname = ? AND {$kind} IN ('f', 'p')
+             ORDER BY p.proname, 4",
+            [$schema],
+        );
+
+        return array_map(static fn (array $row): RoutineInfo => new RoutineInfo(
+            name: (string) $row['name'],
+            schema: $schema,
+            kind: $row['kind'] === 'p' ? DatabaseObjectType::Procedure : DatabaseObjectType::Function,
+            specificName: (string) $row['oid'],
+            arguments: is_string($row['arguments']) ? $row['arguments'] : null,
+            returnType: is_string($row['returns']) ? $row['returns'] : null,
+            language: is_string($row['language']) ? $row['language'] : null,
+            comment: is_string($row['comment']) ? $row['comment'] : null,
+        ), $rows);
+    }
+
+    public function getTriggers(string $database, ?string $schema = null): array
+    {
+        $this->assertCurrentDatabase($database);
+        $schema ??= $this->currentSchema;
+
+        $rows = $this->select(
+            'SELECT t.tgname AS name, c.relname AS table_name, t.tgtype AS type, t.tgenabled AS enabled
+             FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ? AND NOT t.tgisinternal
+             ORDER BY t.tgname, c.relname',
+            [$schema],
+        );
+
+        return array_map(static function (array $row) use ($schema): TriggerInfo {
+            // pg_trigger.tgtype bits: 2 BEFORE, 4 INSERT, 8 DELETE, 16 UPDATE, 32 TRUNCATE, 64 INSTEAD OF.
+            $type = (int) $row['type'];
+            $events = array_values(array_filter([
+                ($type & 4) !== 0 ? 'INSERT' : null,
+                ($type & 16) !== 0 ? 'UPDATE' : null,
+                ($type & 8) !== 0 ? 'DELETE' : null,
+                ($type & 32) !== 0 ? 'TRUNCATE' : null,
+            ]));
+
+            return new TriggerInfo(
+                name: (string) $row['name'],
+                schema: $schema,
+                table: (string) $row['table_name'],
+                timing: match (true) {
+                    ($type & 64) !== 0 => 'INSTEAD OF',
+                    ($type & 2) !== 0 => 'BEFORE',
+                    default => 'AFTER',
+                },
+                events: $events,
+                // tgenabled: O (origin), R (replica), A (always), D (disabled).
+                enabled: $row['enabled'] !== 'D',
+            );
+        }, $rows);
+    }
+
+    public function getRoutineDefinition(string $database, ?string $schema, DatabaseObjectType $kind, string $specificName): ?string
+    {
+        $this->assertCurrentDatabase($database);
+
+        // An oid is an unsigned 32-bit integer; anything else cannot name a routine.
+        if (preg_match('/^\d{1,10}$/', $specificName) !== 1 || (int) $specificName > 4294967295) {
+            return null;
+        }
+
+        $kindExpression = $this->routineKindExpression();
+
+        $rows = $this->select(
+            "SELECT pg_get_functiondef(p.oid) AS definition
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE p.oid = CAST(? AS oid) AND n.nspname = ? AND {$kindExpression} = ?",
+            [$specificName, $schema ?? $this->currentSchema, $kind === DatabaseObjectType::Procedure ? 'p' : 'f'],
+        );
+
+        return $rows === [] ? null : (string) $rows[0]['definition'];
+    }
+
+    public function getTriggerDefinition(string $database, ?string $schema, string $table, string $name): ?string
+    {
+        $this->assertCurrentDatabase($database);
+
+        $rows = $this->select(
+            'SELECT pg_get_triggerdef(t.oid, true) AS definition
+             FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ? AND c.relname = ? AND t.tgname = ? AND NOT t.tgisinternal',
+            [$schema ?? $this->currentSchema, $table, $name],
+        );
+
+        return $rows === [] ? null : (string) $rows[0]['definition'].';';
+    }
+
     protected function createPdo(ConnectionConfig $config): PDO
     {
         $parts = [
@@ -525,6 +636,17 @@ class PostgreSqlDriver extends AbstractPdoDriver
         }
 
         return [$table->schema ?? $this->currentSchema, $table->name];
+    }
+
+    /**
+     * pg_proc kind as a one-letter code: prokind exists from PostgreSQL 11 (which added
+     * procedures); older servers only have functions, aggregates and window functions.
+     */
+    private function routineKindExpression(): string
+    {
+        return $this->versionNum >= 110000
+            ? 'p.prokind'
+            : "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' ELSE 'f' END";
     }
 
     private function assertCurrentDatabase(string $database): void

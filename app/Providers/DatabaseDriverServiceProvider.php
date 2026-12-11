@@ -17,6 +17,7 @@ use App\Services\Database\DatabaseConnectionManager;
 use App\Services\Database\DatabaseConnectionRegistry;
 use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
+use App\Services\Database\MetadataCache;
 use App\Support\Database\ErrorMessageSanitizer;
 use App\Support\Network\DnsHostResolver;
 use App\Support\System\RuntimeExtensionInspector;
@@ -115,6 +116,12 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         $this->app->singleton(DatabaseConnectionRegistry::class, fn (Application $app): DatabaseConnectionRegistry => new DatabaseConnectionRegistry(
             $app->make(CacheRepository::class),
             (int) $this->config($app)->get('database-connections.session_idle_minutes', 60),
+        ));
+
+        $this->app->singleton(MetadataCache::class, fn (Application $app): MetadataCache => new MetadataCache(
+            $app->make(CacheRepository::class),
+            $app->make(DatabaseConnectionRegistry::class),
+            (int) $this->config($app)->get('database-connections.metadata_cache_seconds', 300),
         ));
 
         $this->app->bind(AuditLogger::class, fn (Application $app): AuditLogger => new AuditLogger(

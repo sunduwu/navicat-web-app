@@ -7,6 +7,8 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     engines: 'Database Engines',
     shortcuts: 'Keyboard Shortcuts',
     settings: 'Settings',
+    structure: 'Structure',
+    definition: 'Definition',
 };
 
 interface PersistedState {

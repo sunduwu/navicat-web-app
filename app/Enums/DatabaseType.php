@@ -132,4 +132,21 @@ enum DatabaseType: string
             ],
         };
     }
+
+    /**
+     * Object groups the explorer lists for this engine (Phase 3): the supported types
+     * the drivers can introspect, in display order. Events, sequences and packages are
+     * not listed yet.
+     *
+     * @return list<DatabaseObjectType>
+     */
+    public function explorerObjectTypes(): array
+    {
+        $listed = [
+            DatabaseObjectType::Table, DatabaseObjectType::View, DatabaseObjectType::MaterializedView,
+            DatabaseObjectType::Procedure, DatabaseObjectType::Function, DatabaseObjectType::Trigger,
+        ];
+
+        return array_values(array_filter($listed, fn (DatabaseObjectType $type): bool => in_array($type, $this->supportedObjectTypes(), true)));
+    }
 }

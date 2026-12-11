@@ -62,7 +62,7 @@ const messages = useMessagesStore();
 const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
-const { openStructure, openObject } = useObjectTabs();
+const { openStructure, openData, openObject } = useObjectTabs();
 const { openQuery } = useQueryTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
@@ -288,8 +288,11 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
     }
 
     if (node.kind === 'table' || node.kind === 'view') {
+        const location = node.location;
+
         contextMenu.show(event, [
-            { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, action: () => onOpen(node) },
+            { type: 'item', id: 'object-data', label: node.kind === 'view' ? 'Open View' : 'Open Table', icon: Table2, disabled: !location, action: () => location && openData(location) },
+            { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, disabled: !location, action: () => location && openStructure(location) },
             ...(node.location ? [newQueryItem(node.location)] : []),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
         ]);
@@ -309,7 +312,7 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
                           id: 'object-table',
                           label: `Open Table “${location.table}”`,
                           icon: Table2,
-                          action: () => openStructure({ ...location, object: location.table, objectKind: 'table' }),
+                          action: () => openData({ ...location, object: location.table, objectKind: 'table' }),
                       } as MenuEntry,
                   ]
                 : []),

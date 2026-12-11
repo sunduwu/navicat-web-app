@@ -90,9 +90,22 @@ describe('StructureTab', () => {
 
         const wrapper = mountActive(tab);
         await flushPromises();
-        await wrapper.find('header button').trigger('click');
+        await wrapper.find('header button[title="Reload from the server"]').trigger('click');
 
         expect(api.structure).toHaveBeenLastCalledWith(7, 'shop', 'sales', 'orders', true);
+    });
+
+    it('opens the rows of the object in a data tab', async () => {
+        hydrateConnection('connected');
+        api.structure.mockResolvedValue({ columns: [], indexes: [], foreignKeys: [] });
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+        await wrapper.find('header button[title="Browse and edit the rows"]').trigger('click');
+
+        const opened = useWorkspaceStore().activeTab;
+        expect(opened?.kind).toBe('data');
+        expect(opened?.params).toMatchObject({ connectionId: 7, database: 'shop', schema: 'sales', table: 'orders' });
     });
 
     it('offers to connect when the connection is not open', async () => {

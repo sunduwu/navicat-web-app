@@ -5,16 +5,22 @@ declare(strict_types=1);
 namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RecordEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\BinaryValue;
+use App\Data\Database\Query\FilterCondition;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
+use App\Data\Database\Query\RowFilter;
 use App\Data\Database\Query\SortClause;
 use App\Data\Database\Query\TableDataRequest;
+use App\Data\Database\Records\RowChange;
 use App\Enums\DatabaseObjectType;
+use App\Enums\DriverFeature;
+use App\Enums\FilterOperator;
 use App\Enums\SortDirection;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
@@ -455,5 +461,159 @@ abstract class DriverIntegrationTestCase extends TestCase
 
         $this->assertLessThan(4.5, microtime(true) - $started);
         $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT 1')), 'The connection stays usable after a timeout.');
+    }
+
+    /**
+     * Names of the dbs_customers rows matching a filter and/or search, by id.
+     *
+     * @return list<string>
+     */
+    private function customerNames(?RowFilter $filter = null, ?string $search = null): array
+    {
+        $page = $this->driver->getTableData($this->table('dbs_customers'), new TableDataRequest(
+            orderBy: [new SortClause('id')],
+            columns: ['name'],
+            filter: $filter,
+            search: $search,
+        ), new QueryOptions(readOnly: true));
+
+        return array_map(static fn (array $row): string => is_string($row[0]) ? $row[0] : '', $page->rows);
+    }
+
+    private static function where(string $column, FilterOperator $operator, ?string $value = null): RowFilter
+    {
+        return new RowFilter([new FilterCondition($column, $operator, $value)]);
+    }
+
+    public function test_table_data_is_filtered_with_bound_values(): void
+    {
+        $this->assertSame(['Grace', 'Edsger'], $this->customerNames(self::where('id', FilterOperator::GreaterThan, '1')));
+        $this->assertSame(['Ada'], $this->customerNames(self::where('id', FilterOperator::LessOrEqual, '1')));
+        $this->assertSame(['Grace'], $this->customerNames(self::where('name', FilterOperator::Equals, 'Grace')));
+        $this->assertSame(['Ada', 'Edsger'], $this->customerNames(self::where('name', FilterOperator::NotEquals, 'Grace')));
+        $this->assertSame(['Ada', 'Grace'], $this->customerNames(self::where('name', FilterOperator::Contains, 'A')), 'Contains ignores case.');
+        $this->assertSame(['Edsger'], $this->customerNames(self::where('name', FilterOperator::NotContains, 'a')));
+        $this->assertSame(['Grace'], $this->customerNames(self::where('email', FilterOperator::StartsWith, 'gr')));
+        $this->assertSame(['Ada', 'Grace', 'Edsger'], $this->customerNames(self::where('email', FilterOperator::EndsWith, '.test')));
+        $this->assertSame(['Ada', 'Grace', 'Edsger'], $this->customerNames(self::where('note', FilterOperator::IsNull)));
+        $this->assertSame([], $this->customerNames(self::where('note', FilterOperator::IsNotNull)));
+        $this->assertSame(['Grace', 'Edsger'], $this->customerNames(new RowFilter([
+            new FilterCondition('name', FilterOperator::Equals, 'Grace'),
+            new FilterCondition('name', FilterOperator::Equals, 'Edsger'),
+        ], matchAll: false)));
+        $this->assertSame(['Grace'], $this->customerNames(new RowFilter([
+            new FilterCondition('id', FilterOperator::GreaterThan, '1'),
+            new FilterCondition('name', FilterOperator::Contains, 'a'),
+        ])));
+
+        // Values are data, never SQL.
+        $this->assertSame([], $this->customerNames(self::where('name', FilterOperator::Equals, "x' OR '1'='1")));
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')), 'Nothing was changed.');
+    }
+
+    public function test_like_wildcards_in_filters_and_search_are_literal(): void
+    {
+        $this->driver->executeQuery('INSERT INTO dbs_customers (name, email, note) VALUES (?, ?, ?)', ['50%_off', 'promo@example.test', '']);
+
+        $this->assertSame(['50%_off'], $this->customerNames(self::where('name', FilterOperator::Contains, '%')));
+        $this->assertSame(['50%_off'], $this->customerNames(self::where('name', FilterOperator::Contains, '_')));
+        $this->assertSame(['50%_off'], $this->customerNames(null, '%_'));
+        $this->assertSame([], $this->customerNames(self::where('name', FilterOperator::StartsWith, '_')));
+        $this->assertSame(['50%_off'], $this->customerNames(self::where('note', FilterOperator::IsEmpty)));
+        $this->assertSame([], $this->customerNames(self::where('note', FilterOperator::IsNotEmpty)));
+        $this->assertSame(['Grace'], $this->customerNames(null, 'GRACE@'), 'The search looks in every column and ignores case.');
+        $this->assertSame(['Ada'], $this->customerNames(new RowFilter([new FilterCondition('id', FilterOperator::LessThan, '3')]), 'ada'));
+    }
+
+    public function test_table_data_pages_report_whether_more_rows_follow(): void
+    {
+        $request = static fn (int $page): TableDataRequest => new TableDataRequest(page: $page, perPage: 2, orderBy: [new SortClause('id')], columns: ['id'], withTotal: true);
+
+        $first = $this->driver->getTableData($this->table('dbs_customers'), $request(1));
+        $this->assertSame([[1], [2]], $first->rows);
+        $this->assertTrue($first->truncated, 'A third row follows.');
+
+        $last = $this->driver->getTableData($this->table('dbs_customers'), $request(2));
+        $this->assertSame([[3]], $last->rows);
+        $this->assertFalse($last->truncated);
+
+        $filtered = $this->driver->getTableData($this->table('dbs_customers'), new TableDataRequest(
+            perPage: 1,
+            columns: ['id'],
+            withTotal: true,
+            filter: self::where('id', FilterOperator::GreaterThan, '1'),
+        ));
+        $this->assertSame(2, $filtered->totalRows, 'The count uses the same filter.');
+    }
+
+    public function test_table_data_rejects_unknown_filter_columns(): void
+    {
+        $this->expectException(QueryExecutionException::class);
+
+        $this->customerNames(self::where('nope; DROP TABLE dbs_orders', FilterOperator::IsNull));
+    }
+
+    private function editor(): RecordEditorInterface
+    {
+        $this->assertTrue($this->driver->capabilities()->supports(DriverFeature::RecordEditing));
+        $this->assertInstanceOf(RecordEditorInterface::class, $this->driver);
+
+        return $this->driver;
+    }
+
+    private function apply(RowChange $change): ?int
+    {
+        $statement = $this->editor()->rowChangeStatement($this->table('dbs_customers'), $change);
+
+        return $this->driver->executeQuery($statement->sql, $statement->bindings)->affectedRows;
+    }
+
+    public function test_row_changes_insert_update_and_delete_one_row(): void
+    {
+        $editor = $this->editor();
+        $editor->beginTransaction();
+        $this->assertSame(1, $this->apply(RowChange::insert(['name' => "O'Neil", 'email' => 'oneil@example.test', 'note' => ''])));
+        $this->assertSame(1, $this->apply(RowChange::update(['id' => 2], ['note' => 'it\'s "x"; --', 'name' => 'Grace H.'])));
+        $this->assertSame(1, $this->apply(RowChange::delete(['id' => 3])));
+        $editor->commitTransaction();
+
+        $rows = $this->driver->executeQuery('SELECT id, name, note FROM dbs_customers ORDER BY id')->rows;
+        $this->assertSame([1, 'Ada', null], $rows[0]);
+        $this->assertSame([2, 'Grace H.', 'it\'s "x"; --'], $rows[1]);
+        $this->assertSame(["O'Neil", ''], array_slice($rows[2], 1), 'An empty string stays an empty string.');
+        $this->assertCount(3, $rows);
+
+        // An UPDATE that changes nothing, and the key count used to tell it from a missing row.
+        $this->assertSame(1, $editor->countRowsWithKey($this->table('dbs_customers'), ['id' => 2], new QueryOptions));
+        $this->assertSame(0, $editor->countRowsWithKey($this->table('dbs_customers'), ['id' => 999], new QueryOptions));
+        $this->assertSame(0, $this->apply(RowChange::delete(['id' => 999])));
+    }
+
+    public function test_row_changes_roll_back_together(): void
+    {
+        $editor = $this->editor();
+        $editor->beginTransaction();
+        $this->apply(RowChange::update(['id' => 1], ['note' => 'gone']));
+        $this->apply(RowChange::delete(['id' => 2]));
+        $this->assertTrue($this->driver->inTransaction());
+        $this->driver->rollBackTransaction();
+
+        $this->assertSame(0, $this->notes('gone'));
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')));
+        $this->assertFalse($this->driver->inTransaction());
+    }
+
+    public function test_row_change_preview_writes_values_as_literals(): void
+    {
+        $preview = $this->editor()->rowChangePreview($this->table('dbs_customers'), RowChange::update(['id' => 2], ['note' => "it's", 'name' => 'G']));
+
+        $this->assertStringStartsWith('UPDATE ', $preview);
+        $this->assertStringContainsString($this->driver->quoteIdentifier('note'), $preview);
+        $this->assertMatchesRegularExpression("/'it(''|\\\\')s'/", $preview);
+        $this->assertStringEndsWith('= 2;', $preview);
+
+        $defaults = $this->editor()->rowChangePreview($this->table('dbs_customers'), RowChange::insert([]));
+        $this->assertMatchesRegularExpression('/^INSERT INTO .+ (DEFAULT VALUES|\(\) VALUES \(\));$/', $defaults);
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')), 'A preview runs nothing.');
     }
 }

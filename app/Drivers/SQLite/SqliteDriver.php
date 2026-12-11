@@ -55,6 +55,7 @@ class SqliteDriver extends AbstractPdoDriver
             DriverFeature::ReadOnlySessions,
             DriverFeature::Explain,
             DriverFeature::Triggers,
+            DriverFeature::RecordEditing,
         ], 1024);
     }
 
@@ -366,6 +367,14 @@ class SqliteDriver extends AbstractPdoDriver
     protected function isConnectionLost(PDOException $exception): bool
     {
         return false;
+    }
+
+    /**
+     * SQLite before 3.23 has no TRUE/FALSE keywords; booleans are integers anyway.
+     */
+    protected function literal(bool|int|float|string|null $value): string
+    {
+        return is_bool($value) ? ($value ? '1' : '0') : parent::literal($value);
     }
 
     protected function qualifiedTableName(TableReference $table): string

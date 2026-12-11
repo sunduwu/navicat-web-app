@@ -23,5 +23,8 @@ export const routes = {
         queryHistoryEntry: (id: number) => `/query-history/${encodeURIComponent(String(id))}`,
         savedQueries: () => '/saved-queries',
         savedQuery: (id: number) => `/saved-queries/${encodeURIComponent(String(id))}`,
+        dataRows: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/rows`,
+        dataCount: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/count`,
+        dataChanges: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/changes`,
     },
 } as const;

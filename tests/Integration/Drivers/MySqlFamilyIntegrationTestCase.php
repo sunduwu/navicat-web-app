@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Integration\Drivers;
 
+use App\Contracts\Database\RecordEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Records\RowChange;
 use App\Exceptions\Database\QueryExecutionException;
 use PDO;
 
@@ -137,5 +139,30 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         // A statement after a short-timeout statement is not cut short by it.
         $result = $this->driver->executeQuery('SELECT SLEEP(1.2)', [], new QueryOptions(timeoutSeconds: 5));
         $this->assertSame(0, $this->firstInt($result));
+    }
+
+    public function test_row_edits_run_in_strict_mode_and_restore_the_session_mode(): void
+    {
+        $this->assertInstanceOf(RecordEditorInterface::class, $this->driver);
+        $this->driver->executeQuery("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'");
+
+        $this->driver->beginTransaction();
+
+        try {
+            $statement = $this->driver->rowChangeStatement($this->table('dbs_customers'), RowChange::update(['id' => 1], ['name' => null]));
+            $this->driver->executeQuery($statement->sql, $statement->bindings);
+            $this->fail('NULL in a NOT NULL column must fail, not become an empty string.');
+        } catch (QueryExecutionException $exception) {
+            $this->assertSame('23000', $exception->sqlState);
+        } finally {
+            $this->driver->rollBackTransaction();
+        }
+
+        $this->assertSame([['NO_ENGINE_SUBSTITUTION']], $this->driver->executeQuery('SELECT @@SESSION.sql_mode')->rows);
+        $this->assertSame([['Ada']], $this->driver->executeQuery('SELECT name FROM dbs_customers WHERE id = 1')->rows);
+
+        $this->driver->beginTransaction();
+        $this->driver->commitTransaction();
+        $this->assertSame([['NO_ENGINE_SUBSTITUTION']], $this->driver->executeQuery('SELECT @@SESSION.sql_mode')->rows);
     }
 }

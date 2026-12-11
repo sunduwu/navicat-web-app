@@ -89,6 +89,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::Sequences,
             DriverFeature::MaterializedViews,
             DriverFeature::Ssl,
+            DriverFeature::RecordEditing,
         ], 63);
     }
 
@@ -648,6 +649,11 @@ class PostgreSqlDriver extends AbstractPdoDriver
         } catch (PDOException $exception) {
             throw $this->classifyStatementError($exception, null);
         }
+    }
+
+    protected function likeCondition(string $textExpression, bool $negate = false): string
+    {
+        return $textExpression.($negate ? ' NOT ILIKE ' : ' ILIKE ')."? ESCAPE '!'";
     }
 
     private function isTransactionControl(string $sql): bool

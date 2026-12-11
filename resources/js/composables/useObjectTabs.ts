@@ -29,6 +29,14 @@ export function structureParams(params: TabParams): StructureTabParams | null {
     };
 }
 
+/** A data tab shows the rows of the same objects as a structure tab. */
+export type DataTabParams = StructureTabParams;
+
+/** Reads a data tab's params back from the (persisted, untyped) tab params. */
+export function dataParams(params: TabParams): DataTabParams | null {
+    return structureParams(params);
+}
+
 export interface DefinitionTabParams {
     connectionId: number;
     database: string;
@@ -102,6 +110,30 @@ export function useObjectTabs() {
         });
     }
 
+    /** Tables and views: their rows. */
+    function openData(location: ExplorerLocation): void {
+        if (location.database === undefined || location.object === undefined) {
+            return;
+        }
+
+        const params: DataTabParams = {
+            connectionId: location.connectionId,
+            database: location.database,
+            schema: location.schema ?? null,
+            table: location.object,
+            objectKind:
+                location.objectKind === 'table' || location.objectKind === 'view' || location.objectKind === 'materialized_view'
+                    ? location.objectKind
+                    : null,
+        };
+
+        workspace.open('data', {
+            key: JSON.stringify([params.connectionId, params.database, params.schema, params.table]),
+            title: qualifiedName(location) || location.object,
+            params: { ...params },
+        });
+    }
+
     /** Procedures, functions and triggers: their CREATE statement. */
     function openDefinition(location: ExplorerLocation): void {
         const type = location.objectKind;
@@ -139,9 +171,9 @@ export function useObjectTabs() {
         if (location.objectKind === 'procedure' || location.objectKind === 'function' || location.objectKind === 'trigger') {
             openDefinition(location);
         } else {
-            openStructure(location);
+            openData(location);
         }
     }
 
-    return { openStructure, openDefinition, openObject };
+    return { openStructure, openData, openDefinition, openObject };
 }

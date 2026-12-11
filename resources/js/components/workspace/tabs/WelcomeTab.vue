@@ -23,7 +23,7 @@ const roadmap = [
     { phase: 2, title: 'Database connectivity', detail: 'Drivers (MySQL, MariaDB, PostgreSQL, SQLite), connection profiles', done: true },
     { phase: 3, title: 'Database explorer', detail: 'Schema, table, column, index and FK browsing', done: true },
     { phase: 4, title: 'SQL workspace', detail: 'Monaco editor, execution, results, history', done: true },
-    { phase: 5, title: 'Data management', detail: 'Data grid, inline editing, filters, pagination', done: false },
+    { phase: 5, title: 'Data management', detail: 'Data grid, inline editing, filters, pagination', done: true },
     { phase: 6, title: 'Schema management', detail: 'Table designer, views, indexes, foreign keys', done: false },
     { phase: 7, title: 'Import & export', detail: 'CSV, JSON, SQL, XLSX, XML', done: false },
     { phase: 8, title: 'Advanced engines', detail: 'SQL Server, Oracle, CockroachDB, SSH, SSL', done: false },

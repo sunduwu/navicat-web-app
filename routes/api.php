@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\ExplorerController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
 use App\Http\Controllers\Api\SavedQueryController;
+use App\Http\Controllers\Api\TableDataController;
 use App\Models\ConnectionProfile;
 use App\Models\QueryHistoryEntry;
 use App\Models\SavedQuery;
@@ -71,6 +72,13 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
             ->whereUuid('run')
             ->middleware('throttle:30,1')
             ->name('query.cancel');
+
+        // Table data viewer: rows, exact count, and edits applied in one transaction.
+        Route::prefix('data')->middleware('throttle:database-data')->name('data.')->group(function (): void {
+            Route::post('rows', [TableDataController::class, 'rows'])->name('rows');
+            Route::post('count', [TableDataController::class, 'count'])->name('count');
+            Route::post('changes', [TableDataController::class, 'changes'])->name('changes');
+        });
 
         // Database explorer (read-only metadata). Object names are query parameters.
         Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {

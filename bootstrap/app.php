@@ -58,6 +58,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 max(1, (int) config('database-connections.editor.runs_per_minute', 60)),
             )->by('db-query:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // Table data viewer: pages, counts and applied edits (each opens a connection).
+            RateLimiter::for('database-data', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.data.requests_per_minute', 120)),
+            )->by('db-data:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Database-wide object searches: one request may read every schema's
             // catalogue (once per cache lifetime), so they get a tighter budget.
             RateLimiter::for('database-search', fn (Request $request): Limit => Limit::perMinute(
@@ -77,7 +82,11 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // SQL is kept byte for byte: editor positions (statement ranges, the cursor) are
         // line/column offsets into it, and saved scripts must not change.
-        $middleware->trimStrings(except: ['sql']);
+        // Table data (filters, search, edited cells) is kept as typed too: a cell set to
+        // "" or " x" must not be stored as NULL or "x".
+        $isTableData = static fn (Request $request): bool => $request->is('api/connections/*/data/*');
+        $middleware->trimStrings(except: ['sql', $isTableData]);
+        $middleware->convertEmptyStringsToNull(except: [$isTableData]);
 
         $middleware->redirectGuestsTo(fn (): string => route('login'));
         $middleware->redirectUsersTo(fn (): string => route('workspace'));
@@ -108,6 +117,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 'driver_unavailable' => 503,
                 'run_not_found' => 404,
                 'run_in_progress' => 409,
+                'object_not_found' => 404,
                 default => 422,
             };
 

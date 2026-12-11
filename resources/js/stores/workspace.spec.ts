@@ -114,4 +114,39 @@ describe('workspace store', () => {
 
         expect(store.tabs.map((tab) => tab.kind)).toEqual(['welcome']);
     });
+
+    it('asks before closing tabs that hold unsaved work', () => {
+        const store = useWorkspaceStore();
+        store.hydrate(1);
+        store.open('engines');
+        store.setCloseGuard('engines:engines', () => 'Unsaved edits.');
+
+        store.closeAll();
+        expect(store.tabs).toHaveLength(2);
+        expect(store.pendingClose?.message).toBe('Unsaved edits.');
+
+        store.cancelPendingClose();
+        expect(store.pendingClose).toBeNull();
+
+        store.closeOthers('engines:engines');
+        expect(store.tabs.map((tab) => tab.kind)).toEqual(['engines']);
+
+        store.close('engines:engines');
+        store.confirmPendingClose();
+        expect(store.tabs).toHaveLength(0);
+    });
+
+    it('closes guarded tabs without asking when forced or when the guard has nothing to say', () => {
+        const store = useWorkspaceStore();
+        store.hydrate(1);
+        store.setCloseGuard('welcome:welcome', () => null);
+        store.close('welcome:welcome');
+        expect(store.tabs).toHaveLength(0);
+
+        store.open('settings');
+        store.setCloseGuard('settings:settings', () => 'Unsaved.');
+        store.close('settings:settings', true);
+        expect(store.tabs).toHaveLength(0);
+        expect(store.pendingClose).toBeNull();
+    });
 });

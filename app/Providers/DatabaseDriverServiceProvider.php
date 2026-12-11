@@ -9,6 +9,7 @@ use App\Contracts\Network\HostResolverInterface;
 use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Editor\EditorLimits;
+use App\Data\Database\Records\DataLimits;
 use App\Enums\DatabaseType;
 use App\Services\Audit\AuditLogger;
 use App\Services\Database\ConnectionConfigFactory;
@@ -128,6 +129,10 @@ class DatabaseDriverServiceProvider extends ServiceProvider
 
         $this->app->singleton(EditorLimits::class, fn (Application $app): EditorLimits => EditorLimits::fromConfig(
             (array) $this->config($app)->get('database-connections.editor', []),
+        ));
+
+        $this->app->singleton(DataLimits::class, fn (Application $app): DataLimits => DataLimits::fromConfig(
+            (array) $this->config($app)->get('database-connections.data', []),
         ));
 
         $this->app->singleton(QueryRunRegistry::class, fn (Application $app): QueryRunRegistry => new QueryRunRegistry(

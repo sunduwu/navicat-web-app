@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { isTabKind, type OpenTabOptions, type TabKind, type WorkspaceTab } from '@/types/workspace';
 
 const DEFAULT_TITLES: Record<TabKind, string> = {
@@ -10,7 +10,19 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     structure: 'Structure',
     definition: 'Definition',
     query: 'Query',
+    data: 'Data',
 };
+
+/** Says why a tab should not be closed silently (its unsaved work), or null. */
+export type CloseGuard = () => string | null;
+
+/** Tabs waiting for the user to confirm they may be closed. */
+export interface PendingClose {
+    /** Why: the first guard's message. */
+    message: string;
+    /** Closes them once confirmed. */
+    close: () => void;
+}
 
 interface PersistedState {
     tabs: WorkspaceTab[];
@@ -50,6 +62,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const activeId = ref<string | null>(null);
     const owner = ref<string | null>(null);
 
+    /** Not persisted: registered by mounted tab views that hold unsaved work. */
+    const closeGuards = new Map<string, CloseGuard>();
+    const pendingClose = shallowRef<PendingClose | null>(null);
+
     const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
     const activeIndex = computed(() => tabs.value.findIndex((tab) => tab.id === activeId.value));
 
@@ -88,7 +104,40 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
     }
 
-    function close(id: string): void {
+    function setCloseGuard(id: string, guard: CloseGuard | null): void {
+        if (guard) {
+            closeGuards.set(id, guard);
+        } else {
+            closeGuards.delete(id);
+        }
+    }
+
+    /** Close now when no tab among ids holds unsaved work, else ask first (pendingClose). */
+    function guarded(ids: string[], closeThem: () => void, force: boolean): void {
+        const message = force ? null : (ids.map((id) => closeGuards.get(id)?.() ?? null).find((reason) => reason !== null) ?? null);
+
+        if (message === null) {
+            closeThem();
+        } else {
+            pendingClose.value = { message, close: closeThem };
+        }
+    }
+
+    function confirmPendingClose(): void {
+        const pending = pendingClose.value;
+        pendingClose.value = null;
+        pending?.close();
+    }
+
+    function cancelPendingClose(): void {
+        pendingClose.value = null;
+    }
+
+    function close(id: string, force = false): void {
+        guarded([id], () => closeNow(id), force);
+    }
+
+    function closeNow(id: string): void {
         const index = tabs.value.findIndex((tab) => tab.id === id);
 
         if (index === -1) {
@@ -103,12 +152,30 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
     }
 
-    function closeOthers(id: string): void {
+    function closeOthers(id: string, force = false): void {
+        guarded(
+            tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id),
+            () => closeOthersNow(id),
+            force,
+        );
+    }
+
+    function closeOthersNow(id: string): void {
         tabs.value = tabs.value.filter((tab) => tab.id === id);
         activeId.value = tabs.value[0]?.id ?? null;
     }
 
-    function closeToRight(id: string): void {
+    function closeToRight(id: string, force = false): void {
+        const index = tabs.value.findIndex((tab) => tab.id === id);
+
+        guarded(
+            index === -1 ? [] : tabs.value.slice(index + 1).map((tab) => tab.id),
+            () => closeToRightNow(id),
+            force,
+        );
+    }
+
+    function closeToRightNow(id: string): void {
         const index = tabs.value.findIndex((tab) => tab.id === id);
 
         if (index === -1) {
@@ -122,7 +189,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
     }
 
-    function closeAll(): void {
+    function closeAll(force = false): void {
+        guarded(
+            tabs.value.map((tab) => tab.id),
+            closeAllNow,
+            force,
+        );
+    }
+
+    function closeAllNow(): void {
         tabs.value = [];
         activeId.value = null;
     }
@@ -223,6 +298,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         closeOthers,
         closeToRight,
         closeAll,
+        setCloseGuard,
+        pendingClose,
+        confirmPendingClose,
+        cancelPendingClose,
         move,
         cycle,
         rename,

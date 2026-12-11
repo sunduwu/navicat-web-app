@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { LayoutPanelTop } from 'lucide-vue-next';
+import { LayoutPanelTop, TriangleAlert } from 'lucide-vue-next';
+import { nextTick, ref, watch } from 'vue';
 import { tabRegistry } from '@/components/workspace/tabRegistry';
 import WorkspaceTabBar from '@/components/workspace/WorkspaceTabBar.vue';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 const workspace = useWorkspaceStore();
+const cancelButton = ref<HTMLButtonElement | null>(null);
+
+watch(
+    () => workspace.pendingClose,
+    async (pending) => {
+        if (pending) {
+            await nextTick();
+            cancelButton.value?.focus();
+        }
+    },
+);
 </script>
 
 <template>
@@ -38,6 +50,38 @@ const workspace = useWorkspaceStore();
                 >
                     Open Welcome
                 </button>
+            </div>
+        </div>
+
+        <!-- Closing tabs that hold unsaved work -->
+        <div
+            v-if="workspace.pendingClose"
+            class="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+            @keydown.escape="workspace.cancelPendingClose()"
+            @mousedown.self="workspace.cancelPendingClose()"
+        >
+            <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="close-tab-title"
+                aria-describedby="close-tab-text"
+                class="w-full max-w-[420px] rounded-md border border-line-strong bg-surface-2 p-4 shadow-2xl"
+            >
+                <div class="flex gap-3">
+                    <TriangleAlert class="size-5 shrink-0 text-warning" />
+                    <div class="space-y-1.5 text-[12.5px]">
+                        <h2 id="close-tab-title" class="text-[13px] font-semibold">Unsaved changes</h2>
+                        <p id="close-tab-text" class="text-fg-muted">{{ workspace.pendingClose.message }}</p>
+                    </div>
+                </div>
+                <div class="mt-4 flex justify-end gap-2 text-[12.5px]">
+                    <button ref="cancelButton" type="button" class="h-7 rounded border border-line bg-surface px-3 hover:bg-hover" @click="workspace.cancelPendingClose()">
+                        Keep Editing
+                    </button>
+                    <button type="button" class="h-7 rounded bg-danger px-3 font-medium text-white hover:opacity-90" @click="workspace.confirmPendingClose()">
+                        Discard and Close
+                    </button>
+                </div>
             </div>
         </div>
     </section>

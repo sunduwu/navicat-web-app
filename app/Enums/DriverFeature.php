@@ -28,4 +28,6 @@ enum DriverFeature: string
     case Sequences = 'sequences';
     case MaterializedViews = 'materialized_views';
     case Ssl = 'ssl';
+    /** Editing table rows in the data viewer (RecordEditorInterface). */
+    case RecordEditing = 'record_editing';
 }

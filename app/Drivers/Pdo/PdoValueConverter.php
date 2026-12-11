@@ -54,18 +54,23 @@ final class PdoValueConverter
             return get_debug_type($value);
         }
 
-        if ($this->isBinaryType($nativeType) || ! mb_check_encoding($value, 'UTF-8')) {
+        if (self::isBinaryType($nativeType) || ! mb_check_encoding($value, 'UTF-8')) {
             return BinaryValue::fromBytes($value);
         }
 
         return $value;
     }
 
-    private function isBinaryType(?string $nativeType): bool
+    /**
+     * Whether a column or result type holds bytes (shown as binary, not edited as text).
+     */
+    public static function isBinaryType(?string $nativeType): bool
     {
         if ($nativeType === null) {
             return false;
         }
+
+        $nativeType = strtolower($nativeType);
 
         foreach (self::BINARY_TYPE_MARKERS as $marker) {
             if (str_contains($nativeType, $marker)) {

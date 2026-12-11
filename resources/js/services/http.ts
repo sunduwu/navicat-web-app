@@ -20,6 +20,8 @@ export class ApiError extends Error {
         public readonly status: number | null,
         /** Field validation messages (HTTP 422 from Laravel validation). */
         public readonly fieldErrors: Record<string, string[]> = {},
+        /** Other fields of the server's error object (e.g. which change failed). */
+        public readonly details: Record<string, unknown> = {},
     ) {
         super(message);
         this.name = 'ApiError';
@@ -27,7 +29,7 @@ export class ApiError extends Error {
 }
 
 interface ErrorBody {
-    error?: { code?: string; message?: string };
+    error?: { code?: string; message?: string; [field: string]: unknown };
     message?: string;
     errors?: Record<string, string[]>;
 }
@@ -54,10 +56,14 @@ export function toApiError(error: unknown): ApiError {
             return new ApiError(body.message ?? 'The given data was invalid.', 'validation_failed', response.status, body.errors);
         }
 
+        const { code, message, ...details } = body.error ?? {};
+
         return new ApiError(
-            body.error?.message ?? body.message ?? `Request failed with HTTP ${response.status}.`,
-            body.error?.code ?? 'http_error',
+            message ?? body.message ?? `Request failed with HTTP ${response.status}.`,
+            code ?? 'http_error',
             response.status,
+            {},
+            details,
         );
     }
 

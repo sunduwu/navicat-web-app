@@ -29,6 +29,7 @@ use App\Exceptions\Database\QueryTimeoutException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 use PDOException;
+use Throwable;
 
 /**
  * MySQL driver (pdo_mysql / mysqlnd).
@@ -52,6 +53,9 @@ class MySqlDriver extends AbstractPdoDriver
 
     protected bool $isMariaDb = false;
 
+    /** The session's sql_mode while row edits run in strict mode (see beginTransaction()). */
+    private ?string $sqlModeBeforeEdits = null;
+
     protected bool $hasGenerationExpression = false;
 
     public function type(): DatabaseType
@@ -72,6 +76,7 @@ class MySqlDriver extends AbstractPdoDriver
             DriverFeature::StoredFunctions,
             DriverFeature::Triggers,
             DriverFeature::Events,
+            DriverFeature::RecordEditing,
         ];
 
         if ($this->isMariaDb && $this->serverVersionAtLeast('10.3.0')) {
@@ -199,17 +204,31 @@ class MySqlDriver extends AbstractPdoDriver
 
     public function getForeignKeys(TableReference $table): array
     {
+        // Two queries, not a join: MariaDB evaluates a join of information_schema views
+        // by reading the metadata of every table on the server (seconds on busy servers),
+        // while each query alone is limited to this table.
         $rows = $this->select(
-            'SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name, k.REFERENCED_TABLE_SCHEMA AS ref_database,
-                    k.REFERENCED_TABLE_NAME AS ref_table, k.REFERENCED_COLUMN_NAME AS ref_column,
-                    r.UPDATE_RULE AS on_update, r.DELETE_RULE AS on_delete
-             FROM information_schema.KEY_COLUMN_USAGE k
-             JOIN information_schema.REFERENTIAL_CONSTRAINTS r
-               ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
-             WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
-             ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION',
+            'SELECT CONSTRAINT_NAME AS name, COLUMN_NAME AS column_name, REFERENCED_TABLE_SCHEMA AS ref_database,
+                    REFERENCED_TABLE_NAME AS ref_table, REFERENCED_COLUMN_NAME AS ref_column
+             FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION',
             [$this->databaseOf($table), $table->name],
         );
+
+        /** @var array<string, array{on_update: mixed, on_delete: mixed}> $rules */
+        $rules = [];
+
+        if ($rows !== []) {
+            foreach ($this->select(
+                'SELECT CONSTRAINT_NAME AS name, UPDATE_RULE AS on_update, DELETE_RULE AS on_delete
+                 FROM information_schema.REFERENTIAL_CONSTRAINTS
+                 WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?',
+                [$this->databaseOf($table), $table->name],
+            ) as $rule) {
+                $rules[(string) $rule['name']] = ['on_update' => $rule['on_update'], 'on_delete' => $rule['on_delete']];
+            }
+        }
 
         /** @var array<string, array{columns: list<string>, refColumns: list<string>, ref: TableReference, onUpdate: string|null, onDelete: string|null}> $keys */
         $keys = [];
@@ -220,8 +239,8 @@ class MySqlDriver extends AbstractPdoDriver
                 'columns' => [],
                 'refColumns' => [],
                 'ref' => new TableReference((string) $row['ref_table'], null, $this->nullableString($row['ref_database'])),
-                'onUpdate' => $this->nullableString($row['on_update']),
-                'onDelete' => $this->nullableString($row['on_delete']),
+                'onUpdate' => $this->nullableString($rules[$name]['on_update'] ?? null),
+                'onDelete' => $this->nullableString($rules[$name]['on_delete'] ?? null),
             ];
             $keys[$name]['columns'][] = (string) $row['column_name'];
             $keys[$name]['refColumns'][] = (string) $row['ref_column'];
@@ -480,6 +499,86 @@ class MySqlDriver extends AbstractPdoDriver
     protected function qualifiedTableName(TableReference $table): string
     {
         return $this->quoteIdentifier($this->databaseOf($table)).'.'.$this->quoteIdentifier($table->name);
+    }
+
+    /**
+     * Row edits run in strict mode whatever the server's sql_mode: an invalid value
+     * (NULL in a NOT NULL column, text in a number, a value too long) is then an error
+     * that rolls the edits back, not a silent conversion with a warning.
+     */
+    public function beginTransaction(): void
+    {
+        try {
+            $mode = $this->firstRow('SELECT @@SESSION.sql_mode')[0] ?? '';
+            $this->pdo()->exec("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')");
+            $this->sqlModeBeforeEdits = is_string($mode) ? $mode : '';
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+
+        try {
+            parent::beginTransaction();
+        } catch (Throwable $exception) {
+            $this->restoreSqlMode();
+
+            throw $exception;
+        }
+    }
+
+    public function commitTransaction(): void
+    {
+        try {
+            parent::commitTransaction();
+        } finally {
+            $this->restoreSqlMode();
+        }
+    }
+
+    public function rollBackTransaction(): void
+    {
+        parent::rollBackTransaction();
+        $this->restoreSqlMode();
+    }
+
+    public function disconnect(): void
+    {
+        parent::disconnect();
+        $this->sqlModeBeforeEdits = null;
+    }
+
+    private function restoreSqlMode(): void
+    {
+        if ($this->sqlModeBeforeEdits === null || $this->pdo === null) {
+            return;
+        }
+
+        $mode = $this->sqlModeBeforeEdits;
+        $this->sqlModeBeforeEdits = null;
+
+        try {
+            $this->pdo->exec('SET SESSION sql_mode = '.$this->pdo->quote($mode));
+        } catch (PDOException) {
+            // The session's settings are unknown now: do not reuse it.
+            $this->disconnect();
+        }
+    }
+
+    protected function beginTransactionSql(): string
+    {
+        return 'START TRANSACTION';
+    }
+
+    protected function insertDefaultsSql(string $qualifiedTable): string
+    {
+        return 'INSERT INTO '.$qualifiedTable.' () VALUES ()';
+    }
+
+    /**
+     * CHAR takes the connection's collation, which is case-insensitive by default.
+     */
+    protected function textExpression(string $quotedColumn): string
+    {
+        return 'CAST('.$quotedColumn.' AS CHAR)';
     }
 
     protected function nativeTypeOf(array $meta): ?string

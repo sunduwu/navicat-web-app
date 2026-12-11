@@ -7,11 +7,13 @@ namespace Tests\Integration\Drivers;
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Schema\TableDefinition;
 use App\Drivers\SQLite\SqliteDriver;
 use App\Enums\DriverFeature;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
+use App\Exceptions\Database\SchemaChangeRejectedException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 
@@ -47,6 +49,16 @@ class SqliteDriverTest extends DriverIntegrationTestCase
     protected function fixtureDatabase(): string
     {
         return 'main';
+    }
+
+    protected function integerType(): string
+    {
+        return 'INTEGER';
+    }
+
+    protected function widenedEmailType(string $current): string
+    {
+        return 'VARCHAR(191)';
     }
 
     protected function slowStatement(): string
@@ -203,5 +215,75 @@ class SqliteDriverTest extends DriverIntegrationTestCase
         }
 
         $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_orders;  -- trailing comment')));
+    }
+
+    public function test_rebuild_keeps_indexes_triggers_and_rows(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_audit (msg TEXT)');
+        $this->driver->executeQuery("CREATE TRIGGER dbs_orders_audit AFTER INSERT ON dbs_orders BEGIN INSERT INTO dbs_audit (msg) VALUES ('order'); END");
+
+        $plan = $this->changeTable('dbs_orders', function (array $d): array {
+            $d['columns'][2]['type'] = 'REAL';
+            $d['columns'][] = ['name' => 'stamp', 'type' => 'TEXT', 'nullable' => false, 'default' => ['kind' => 'expression', 'value' => 'CURRENT_TIMESTAMP']];
+
+            return $d;
+        });
+
+        $this->assertTrue($plan->rebuild);
+        $after = $this->definition('dbs_orders');
+        $this->assertSame('REAL', $after->column('total')?->type);
+        $this->assertSame(['dbs_orders_total_idx'], array_map(static fn ($i) => $i->name, $after->indexes));
+        $this->assertCount(1, $after->foreignKeys);
+        $this->assertTrue($after->column('id')?->autoIncrement);
+        $this->assertSame([[1, 1, 10.5]], $this->driver->executeQuery('SELECT id, customer_id, total FROM dbs_orders')->rows);
+
+        $this->driver->executeQuery('INSERT INTO dbs_orders (customer_id, total) VALUES (2, 3)');
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_audit')), 'The trigger was recreated.');
+        $this->assertSame([], $this->driver->executeQuery('PRAGMA foreign_key_check')->rows);
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('PRAGMA foreign_keys')), 'Foreign keys are enforced again.');
+    }
+
+    public function test_rebuild_refused_with_check_constraint(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_checked (id INTEGER PRIMARY KEY, qty INTEGER CHECK (qty > 0))');
+        $current = $this->definition('dbs_checked');
+        $data = $current->toArray();
+        $data['columns'][1]['type'] = 'REAL';
+
+        $this->expectException(SchemaChangeRejectedException::class);
+        $this->schemaEditor()->planTableChange($current, TableDefinition::fromArray($data, $current->table));
+    }
+
+    public function test_rebuild_that_breaks_a_reference_is_rolled_back(): void
+    {
+        $this->driver->executeQuery('PRAGMA foreign_keys = OFF');
+        $this->driver->executeQuery('INSERT INTO dbs_orders (customer_id, total) VALUES (99, 1)');
+        $this->driver->executeQuery('PRAGMA foreign_keys = ON');
+        $current = $this->definition('dbs_orders');
+        $data = $current->toArray();
+        $data['columns'][2]['type'] = 'REAL';
+
+        $result = $this->schemaEditor()->applySchemaPlan($this->schemaEditor()->planTableChange($current, TableDefinition::fromArray($data, $current->table)), new QueryOptions);
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame('schema_check_failed', $result->errorCode);
+        $this->assertSame('NUMERIC', $this->definition('dbs_orders')->column('total')?->type);
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('PRAGMA foreign_keys')));
+    }
+
+    public function test_rebuild_that_would_break_incoming_foreign_keys_is_refused(): void
+    {
+        $current = $this->definition('dbs_customers');
+        $data = $current->toArray();
+        $data['name'] = 'dbs_clients';
+        $data['columns'][1]['type'] = 'VARCHAR(200)'; // forces a rebuild
+
+        try {
+            $this->schemaEditor()->planTableChange($current, TableDefinition::fromArray($data, $current->table));
+            $this->fail('Expected the rebuild to be refused.');
+        } catch (SchemaChangeRejectedException $exception) {
+            $this->assertSame('rebuild_refused', $exception->errorCode());
+            $this->assertStringContainsString('dbs_orders', $exception->getMessage());
+        }
     }
 }

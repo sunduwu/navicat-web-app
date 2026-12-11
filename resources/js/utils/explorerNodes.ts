@@ -101,6 +101,22 @@ export function groupNodes(parent: ExplorerNode, profile: Pick<ConnectionProfile
     }));
 }
 
+/**
+ * The "Tables" group node of a database (or of a schema), as the tree builds it: used to
+ * reload the table list after a table is created, renamed or dropped elsewhere.
+ */
+export function tableGroupNode(connectionId: number, database: string, schema: string | null): ExplorerNode {
+    const parentId = `${connectionNodeId(connectionId)}/${part('db', database)}${schema === null ? '' : `/${part('sch', schema)}`}`;
+
+    return {
+        id: `${parentId}/g:table`,
+        label: GROUP_LABELS.table,
+        kind: 'object-group',
+        expandable: true,
+        location: schema === null ? { connectionId, database, group: 'table' } : { connectionId, database, schema, group: 'table' },
+    };
+}
+
 /** Compact, explicitly approximate row count (statistics, not COUNT(*)). */
 export function formatRowEstimate(rows: number | null): string | undefined {
     if (rows === null || rows < 0) {

@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\ExplorerController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
 use App\Http\Controllers\Api\SavedQueryController;
+use App\Http\Controllers\Api\SchemaController;
 use App\Http\Controllers\Api\TableDataController;
 use App\Models\ConnectionProfile;
 use App\Models\QueryHistoryEntry;
@@ -78,6 +79,15 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
             Route::post('rows', [TableDataController::class, 'rows'])->name('rows');
             Route::post('count', [TableDataController::class, 'count'])->name('count');
             Route::post('changes', [TableDataController::class, 'changes'])->name('changes');
+        });
+
+        // Table designer: the editable definition, DDL previews, applied changes and
+        // table actions (rename, truncate, drop). Changes need schema.modify.
+        Route::prefix('schema/table')->middleware('throttle:database-schema')->name('schema.')->group(function (): void {
+            Route::get('/', [SchemaController::class, 'table'])->name('table');
+            Route::post('preview', [SchemaController::class, 'preview'])->name('preview');
+            Route::post('apply', [SchemaController::class, 'apply'])->name('apply');
+            Route::post('action', [SchemaController::class, 'action'])->name('action');
         });
 
         // Database explorer (read-only metadata). Object names are query parameters.

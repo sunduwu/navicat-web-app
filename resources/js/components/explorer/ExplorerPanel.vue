@@ -4,6 +4,7 @@ import {
     Cable,
     Copy,
     CopyPlus,
+    Eraser,
     FileCode2,
     FileSearch,
     ListCollapse,
@@ -14,9 +15,11 @@ import {
     RefreshCw,
     RotateCw,
     Search,
+    SquarePlus,
     SquareTerminal,
     Table2,
     TextSearch,
+    TextCursorInput,
     Trash2,
     Unplug,
     X,
@@ -24,6 +27,7 @@ import {
 import { computed, nextTick, ref, toRef, watch } from 'vue';
 import ConfirmDeleteConnectionDialog from '@/components/dialogs/ConfirmDeleteConnectionDialog.vue';
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue';
+import TableActionDialog from '@/components/dialogs/TableActionDialog.vue';
 import EngineStatusList from '@/components/explorer/EngineStatusList.vue';
 import ExplorerSearchResults from '@/components/explorer/ExplorerSearchResults.vue';
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue';
@@ -40,6 +44,7 @@ import { useMessagesStore } from '@/stores/messages';
 import type { ConnectionProfile, DatabaseEngine } from '@/types';
 import type { ExplorerLocation, ExplorerNode, SearchHit } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
+import type { TableActionKind } from '@/types/schema';
 import {
     connectionNodeId,
     databaseNodes,
@@ -48,6 +53,7 @@ import {
     objectNodes,
     routineNodes,
     schemaNodes,
+    tableGroupNode,
     triggerNodes,
 } from '@/utils/explorerNodes';
 
@@ -62,11 +68,58 @@ const messages = useMessagesStore();
 const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
-const { openStructure, openData, openObject } = useObjectTabs();
+const { openStructure, openData, openObject, openNewTable } = useObjectTabs();
 const { openQuery } = useQueryTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
 const canExecuteSql = computed(() => page.props.auth.permissions.includes('sql.execute'));
+const canModifySchema = computed(() => page.props.auth.permissions.includes('schema.modify'));
+const schemaHint = computed(() => (canModifySchema.value ? undefined : 'Requires the “Modify schemas” permission'));
+
+/** The table rename / truncate / drop dialog, when open. */
+const tableAction = ref<{ action: TableActionKind; engine: string; location: { connectionId: number; database: string; schema: string | null; table: string } } | null>(
+    null,
+);
+
+function tableActionItems(node: ExplorerNode): MenuEntry[] {
+    const location = node.location;
+    const profile = ownerOf(node);
+
+    if (!location?.database || !location.object || !profile) {
+        return [];
+    }
+
+    const target = { connectionId: location.connectionId, database: location.database, schema: location.schema ?? null, table: location.object };
+    const open = (action: TableActionKind) => (tableAction.value = { action, engine: profile.type, location: target });
+
+    return [
+        { type: 'separator' },
+        { type: 'item', id: 'table-rename', label: 'Rename…', icon: TextCursorInput, unavailable: schemaHint.value, action: () => open('rename') },
+        { type: 'item', id: 'table-truncate', label: 'Truncate…', icon: Eraser, danger: true, unavailable: schemaHint.value, action: () => open('truncate') },
+        { type: 'item', id: 'table-drop', label: 'Drop…', icon: Trash2, danger: true, unavailable: schemaHint.value, action: () => open('drop') },
+    ];
+}
+
+/** "New Table…" on a database (engines without schemas) or a schema. */
+function newTableItems(node: ExplorerNode): MenuEntry[] {
+    const location = node.location;
+    const profile = ownerOf(node);
+
+    if (!location?.database || !profile || (profile.supportsSchemas ? node.kind !== 'schema' : node.kind !== 'database')) {
+        return [];
+    }
+
+    return [
+        {
+            type: 'item',
+            id: 'node-new-table',
+            label: 'New Table…',
+            icon: SquarePlus,
+            unavailable: schemaHint.value,
+            action: () => openNewTable({ connectionId: location.connectionId, database: location.database!, schema: location.schema ?? null }),
+        },
+    ];
+}
 
 /** "New Query" on a node: a query tab on its connection, in its database. */
 function newQueryItem(location: ExplorerLocation): MenuEntry {
@@ -218,6 +271,17 @@ async function refreshNode(node: ExplorerNode): Promise<void> {
     await tree.refresh(node);
 }
 
+// A table was created, renamed or dropped (designer, table actions): reload that
+// database's (or schema's) table list, with the server's metadata cache cleared.
+watch(
+    () => layout.explorerReloadRequest,
+    (request) => {
+        if (request) {
+            void refreshNode(tableGroupNode(request.connectionId, request.database, request.schema));
+        }
+    },
+);
+
 async function copyName(node: ExplorerNode): Promise<void> {
     try {
         await navigator.clipboard.writeText(node.label);
@@ -295,6 +359,7 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
             { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, disabled: !location, action: () => location && openStructure(location) },
             ...(node.location ? [newQueryItem(node.location)] : []),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
+            ...(node.kind === 'table' ? tableActionItems(node) : []),
         ]);
 
         return;
@@ -328,6 +393,7 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
             ? [
                   { type: 'item', id: 'node-search', label: 'Search Objects…', icon: TextSearch, action: () => void searchIn(node) } as MenuEntry,
                   ...(node.location ? [newQueryItem(node.location)] : []),
+                  ...newTableItems(node),
               ]
             : []),
         ...(node.kind === 'object-group'
@@ -615,5 +681,12 @@ function openHit(hit: SearchHit): void {
 
         <ConnectionDialog :engines="engines" />
         <ConfirmDeleteConnectionDialog />
+        <TableActionDialog
+            v-if="tableAction"
+            :action="tableAction.action"
+            :engine="tableAction.engine"
+            :location="tableAction.location"
+            @close="tableAction = null"
+        />
     </aside>
 </template>

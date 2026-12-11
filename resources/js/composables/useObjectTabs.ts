@@ -80,6 +80,25 @@ export function definitionParams(params: TabParams): DefinitionTabParams | null 
     };
 }
 
+export interface NewTableTabParams {
+    connectionId: number;
+    database: string;
+    schema: string | null;
+}
+
+/** Reads a new-table tab's params back from the (persisted, untyped) tab params. */
+export function newTableParams(params: TabParams): NewTableTabParams | null {
+    const { connectionId, database, schema } = params;
+
+    if (typeof connectionId !== 'number' || typeof database !== 'string') {
+        return null;
+    }
+
+    return { connectionId, database, schema: typeof schema === 'string' ? schema : null };
+}
+
+let newTableSequence = 0;
+
 /**
  * Opens database objects in workspace tabs. One tab per object: opening it again
  * focuses the existing tab.
@@ -175,5 +194,15 @@ export function useObjectTabs() {
         }
     }
 
-    return { openStructure, openData, openDefinition, openObject };
+    /** The table designer for a new table in a database (and schema). Each call opens a new tab. */
+    function openNewTable(location: NewTableTabParams): void {
+        newTableSequence++;
+        workspace.open('new-table', {
+            key: JSON.stringify([location.connectionId, location.database, location.schema, Date.now(), newTableSequence]),
+            title: `New table · ${location.schema ?? location.database}`,
+            params: { ...location },
+        });
+    }
+
+    return { openStructure, openData, openDefinition, openObject, openNewTable };
 }

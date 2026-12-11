@@ -30,4 +30,6 @@ enum DriverFeature: string
     case Ssl = 'ssl';
     /** Editing table rows in the data viewer (RecordEditorInterface). */
     case RecordEditing = 'record_editing';
+    /** Phase 6A: the table designer (create/alter tables) and table actions (SchemaEditorInterface). */
+    case SchemaEditing = 'schema_editing';
 }

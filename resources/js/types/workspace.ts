@@ -2,10 +2,10 @@
  * Workspace tab kinds. Phase 1 ships informational/settings tabs; Phase 3 adds the
  * multi-instance 'structure' (tables, views) and 'definition' (procedures,
  * functions, triggers) tabs, one per object; Phase 4 the SQL editor's 'query' tabs.
- * Later phases add 'table-data' (Phase 5) and 'table-designer' (Phase 6) by extending this
- * list and the component registry.
+ * Phase 5 adds 'data' (table rows); Phase 6A 'new-table' (the table designer for a table
+ * that does not exist yet; existing tables are designed in their 'structure' tab).
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Schema\TableDefinition;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
@@ -49,6 +50,11 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
     protected function fixtureSchema(): ?string
     {
         return 'public';
+    }
+
+    protected function integerType(): string
+    {
+        return 'integer';
     }
 
     protected function slowStatement(): string
@@ -189,5 +195,75 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
         } catch (QueryExecutionException) {
             $this->addToAssertionCount(1);
         }
+    }
+
+    public function test_unique_constraint_vs_index_drop(): void
+    {
+        $this->driver->executeQuery('CREATE UNIQUE INDEX dbs_customers_name_uidx ON dbs_customers (name)');
+        $before = $this->definition('dbs_customers');
+        $kinds = [];
+
+        foreach ($before->indexes as $index) {
+            $kinds[$index->name] = $index->constraint;
+        }
+
+        $this->assertSame(['dbs_customers_email_key' => true, 'dbs_customers_name_uidx' => false], $kinds);
+
+        $plan = $this->changeTable('dbs_customers', function (array $d): array {
+            $d['indexes'] = [];
+
+            return $d;
+        });
+
+        $this->assertContains('ALTER TABLE "public"."dbs_customers" DROP CONSTRAINT "dbs_customers_email_key"', $plan->statements);
+        $this->assertContains('DROP INDEX "public"."dbs_customers_name_uidx"', $plan->statements);
+        $this->assertSame([], $this->definition('dbs_customers')->indexes);
+    }
+
+    public function test_text_to_int_conversion_rolls_back_on_bad_row(): void
+    {
+        $this->driver->executeQuery("UPDATE dbs_customers SET note = '12' WHERE id = 1");
+        $this->driver->executeQuery("UPDATE dbs_customers SET note = 'twelve' WHERE id = 2");
+        $current = $this->definition('dbs_customers');
+        $data = $current->toArray();
+        $data['columns'][4]['type'] = 'integer';
+        $data['columns'][] = ['name' => 'added', 'type' => 'integer', 'nullable' => true, 'default' => ['kind' => 'none', 'value' => null]];
+        $plan = $this->schemaEditor()->planTableChange($current, TableDefinition::fromArray($data, $current->table));
+
+        $result = $this->schemaEditor()->applySchemaPlan($plan, new QueryOptions);
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame([], $result->applied);
+        $this->assertSame('text', $this->definition('dbs_customers')->column('note')?->type);
+        $this->assertNull($this->definition('dbs_customers')->column('added'), 'Nothing of the plan stays.');
+        $this->assertSame('twelve', $this->driver->executeQuery('SELECT note FROM dbs_customers WHERE id = 2')->rows[0][0]);
+    }
+
+    public function test_narrowing_a_text_column_fails_instead_of_truncating(): void
+    {
+        $this->driver->executeQuery("UPDATE dbs_customers SET note = 'Grace Hopper' WHERE id = 2");
+        $current = $this->definition('dbs_customers');
+        $data = $current->toArray();
+        $index = array_search('note', array_column($data['columns'], 'name'), true);
+        $data['columns'][$index]['type'] = 'varchar(5)';
+        $plan = $this->schemaEditor()->planTableChange($current, TableDefinition::fromArray($data, $current->table));
+
+        $result = $this->schemaEditor()->applySchemaPlan($plan, new QueryOptions);
+
+        $this->assertFalse($result->succeeded, implode("\n", $plan->statements));
+        $this->assertStringContainsString('too long', (string) $result->message);
+        $this->assertSame('Grace Hopper', $this->driver->executeQuery('SELECT note FROM dbs_customers WHERE id = 2')->rows[0][0]);
+    }
+
+    public function test_serial_and_identity_columns_read_as_auto_increment(): void
+    {
+        $orders = $this->definition('dbs_orders');
+
+        $id = $orders->column('id');
+        $this->assertNotNull($id);
+        $this->assertTrue($id->autoIncrement);
+        $this->assertSame('preserved', $id->default->kind->value);
+        $this->assertSame('expression', $this->definition('dbs_customers')->column('created_at')?->default->kind->value);
+        $this->assertSame('dbs_orders_pkey', $orders->primaryKeyName);
     }
 }

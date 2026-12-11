@@ -39,6 +39,16 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         return 'START TRANSACTION READ WRITE';
     }
 
+    protected function transactionalDdl(): bool
+    {
+        return false;
+    }
+
+    protected function integerType(): string
+    {
+        return 'int';
+    }
+
     protected function slowStatement(): string
     {
         // A real workload. SLEEP() is not used: MariaDB 10.1 interrupts it at the limit
@@ -164,5 +174,40 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         $this->driver->beginTransaction();
         $this->driver->commitTransaction();
         $this->assertSame([['NO_ENGINE_SUBSTITUTION']], $this->driver->executeQuery('SELECT @@SESSION.sql_mode')->rows);
+    }
+
+    public function test_on_update_and_collation_survive_a_column_rename(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_stamped (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            label VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT \'x\' COMMENT \'the label\',
+            changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB COMMENT=\'stamped rows\'');
+
+        $before = $this->definition('dbs_stamped');
+        $this->assertSame('utf8mb4_bin', $before->column('label')?->collation);
+        $this->assertNotNull($before->column('changed_at')?->onUpdate);
+        $this->assertSame('stamped rows', $before->options->comment);
+        $this->assertSame('InnoDB', $before->options->engine);
+
+        $this->changeTable('dbs_stamped', function (array $d): array {
+            $d['columns'][1]['name'] = 'title';
+            $d['columns'][2]['name'] = 'touched_at';
+
+            return $d;
+        });
+
+        $after = $this->definition('dbs_stamped');
+        $title = $after->column('title');
+        $touched = $after->column('touched_at');
+        $changed = $before->column('changed_at'); // non-null: checked above
+        $this->assertNotNull($title);
+        $this->assertNotNull($touched);
+        $this->assertSame('utf8mb4_bin', $title->collation);
+        $this->assertSame('the label', $title->comment);
+        $this->assertSame('x', $title->default->value);
+        $this->assertSame(strtolower((string) $changed->onUpdate), strtolower((string) $touched->onUpdate));
+        $this->assertSame($changed->default->toArray(), $touched->default->toArray());
+        $this->assertSame('stamped rows', $after->options->comment);
     }
 }

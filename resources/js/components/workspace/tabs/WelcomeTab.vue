@@ -24,7 +24,7 @@ const roadmap = [
     { phase: 3, title: 'Database explorer', detail: 'Schema, table, column, index and FK browsing', done: true },
     { phase: 4, title: 'SQL workspace', detail: 'Monaco editor, execution, results, history', done: true },
     { phase: 5, title: 'Data management', detail: 'Data grid, inline editing, filters, pagination', done: true },
-    { phase: 6, title: 'Schema management', detail: 'Table designer, views, indexes, foreign keys', done: false },
+    { phase: 6, title: 'Schema management', detail: 'Table designer done (6A); views, routines and triggers next (6B)', done: false },
     { phase: 7, title: 'Import & export', detail: 'CSV, JSON, SQL, XLSX, XML', done: false },
     { phase: 8, title: 'Advanced engines', detail: 'SQL Server, Oracle, CockroachDB, SSH, SSL', done: false },
     { phase: 9, title: 'Administration', detail: 'Backup/restore, permissions, audit logs, monitoring', done: false },

@@ -4,16 +4,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import StructureTab from '@/components/workspace/tabs/StructureTab.vue';
 import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
+import { schemaApi } from '@/services/schema';
 import { useConnectionsStore } from '@/stores/connections';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ConnectionProfile } from '@/types';
+import type { TableDefinitionRead } from '@/types/schema';
 import type { WorkspaceTab } from '@/types/workspace';
+
+const page = vi.hoisted(() => ({ props: { auth: { permissions: [] as string[] } } }));
+
+vi.mock('@inertiajs/vue3', () => ({ usePage: () => page }));
+
+vi.mock('@/services/schema', () => ({
+    schemaApi: { definition: vi.fn(), editorInfo: vi.fn(), preview: vi.fn(), apply: vi.fn(), previewAction: vi.fn(), action: vi.fn() },
+}));
 
 vi.mock('@/services/explorer', () => ({
     explorerApi: { structure: vi.fn(), databases: vi.fn(), schemas: vi.fn(), objects: vi.fn(), refresh: vi.fn() },
 }));
 
 const api = vi.mocked(explorerApi);
+const schema = vi.mocked(schemaApi);
 
 const tab: WorkspaceTab = {
     id: 'structure:x',
@@ -34,10 +45,35 @@ function hydrateConnection(status: 'connected' | 'disconnected'): void {
     ]);
 }
 
+function designerResponse(): TableDefinitionRead {
+    return {
+        definition: {
+            name: 'orders',
+            columns: [
+                {
+                    name: 'id', originalName: 'id', type: 'integer', nullable: false, default: { kind: 'none', value: null }, autoIncrement: true,
+                    comment: null, charset: null, collation: null, onUpdate: null, generationExpression: null, lockReason: null,
+                },
+            ],
+            primaryKey: ['id'],
+            primaryKeyName: 'orders_pkey',
+            indexes: [],
+            foreignKeys: [],
+            options: { comment: null, engine: null, charset: null, collation: null },
+            checkConstraints: [],
+            originalSql: null,
+        },
+        version: 'v'.repeat(64),
+        info: { types: ['integer'], defaultExpressions: [], referentialActions: ['NO ACTION'], indexMethods: [], supportsColumnOrder: false, supportsAutoIncrement: true, tableOptions: ['comment'] },
+        referencedBy: [],
+    };
+}
+
 describe('StructureTab', () => {
     beforeEach(() => {
         setActivePinia(createPinia());
         vi.clearAllMocks();
+        page.props.auth.permissions = [];
     });
 
     /** Mounts the tab as the active workspace tab (tabs load when first shown). */
@@ -148,5 +184,57 @@ describe('StructureTab', () => {
         workspace.activate(tab.id);
         await flushPromises();
         expect(api.structure).toHaveBeenCalledTimes(1);
+    });
+
+    it('read-only users see the existing structure view', async () => {
+        hydrateConnection('connected');
+        page.props.auth.permissions = ['structure.view'];
+        api.structure.mockResolvedValue({ columns: [], indexes: [], foreignKeys: [] });
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+
+        expect(api.structure).toHaveBeenCalled();
+        expect(schema.definition).not.toHaveBeenCalled();
+        expect(wrapper.find('[data-testid="table-designer"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="columns-table"]').exists()).toBe(true);
+    });
+
+    it('schema editors get the designer for tables, not for views', async () => {
+        hydrateConnection('connected');
+        page.props.auth.permissions = ['structure.view', 'schema.modify'];
+        schema.definition.mockResolvedValue(designerResponse());
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+
+        expect(schema.definition).toHaveBeenCalledWith(7, { database: 'shop', schema: 'sales', table: 'orders' });
+        expect(api.structure).not.toHaveBeenCalled();
+        expect(wrapper.find('[data-testid="table-designer"]').exists()).toBe(true);
+        expect((wrapper.find('[data-testid="column-name"]').element as HTMLInputElement).value).toBe('id');
+
+        api.structure.mockResolvedValue({ columns: [], indexes: [], foreignKeys: [] });
+        const view = mountActive({ ...tab, id: 'structure:v', params: { ...tab.params, table: 'big_orders', objectKind: 'view' } });
+        await flushPromises();
+        expect(view.find('[data-testid="table-designer"]').exists()).toBe(false);
+        expect(api.structure).toHaveBeenCalledTimes(1);
+    });
+
+    it('refresh asks before discarding unsaved designer edits', async () => {
+        hydrateConnection('connected');
+        page.props.auth.permissions = ['structure.view', 'schema.modify'];
+        schema.definition.mockResolvedValue(designerResponse());
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+        await wrapper.find('[data-testid="column-name"]').setValue('order_id');
+        await wrapper.find('header button[title="Reload from the server"]').trigger('click');
+        await flushPromises();
+
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(schema.definition).toHaveBeenCalledTimes(1);
+        expect((wrapper.find('[data-testid="column-name"]').element as HTMLInputElement).value).toBe('order_id');
+        confirm.mockRestore();
     });
 });

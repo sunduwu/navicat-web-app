@@ -1,4 +1,4 @@
-import { Database, FileCode2, Info, Keyboard, Settings, SquareTerminal, Table2, TableProperties } from 'lucide-vue-next';
+import { Database, FileCode2, Info, Keyboard, Settings, SquarePlus, SquareTerminal, Table2, TableProperties } from 'lucide-vue-next';
 import { type Component, defineAsyncComponent } from 'vue';
 import type { TabKind } from '@/types/workspace';
 
@@ -20,6 +20,7 @@ export const tabRegistry: Record<TabKind, TabKindDefinition> = {
     definition: { icon: FileCode2, component: defineAsyncComponent(() => import('./tabs/DefinitionTab.vue')) },
     query: { icon: SquareTerminal, component: defineAsyncComponent(() => import('./tabs/QueryTab.vue')) },
     data: { icon: Table2, component: defineAsyncComponent(() => import('./tabs/TableDataTab.vue')) },
+    'new-table': { icon: SquarePlus, component: defineAsyncComponent(() => import('./tabs/NewTableTab.vue')) },
 };
 
 export function tabIcon(kind: TabKind): Component {

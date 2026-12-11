@@ -6,6 +6,7 @@ namespace App\Drivers\Pdo;
 
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\Metadata\ColumnInfo;
@@ -17,6 +18,8 @@ use App\Data\Database\Query\ResultColumn;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\BoundStatement;
 use App\Data\Database\Records\RowChange;
+use App\Data\Database\Schema\SchemaApplyResult;
+use App\Data\Database\Schema\SchemaChangePlan;
 use App\Enums\DriverFeature;
 use App\Enums\FilterOperator;
 use App\Enums\RowChangeType;
@@ -41,7 +44,7 @@ use Throwable;
  * is implemented by the concrete driver. Adding a new PDO engine means writing one
  * subclass; existing drivers are not touched.
  */
-abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEditorInterface
+abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEditorInterface, SchemaEditorInterface
 {
     protected ?PDO $pdo = null;
 
@@ -337,6 +340,116 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEdito
         } catch (PDOException $exception) {
             throw $this->classifyStatementError($exception, null);
         }
+    }
+
+    /**
+     * Run a table designer plan (SchemaEditorInterface).
+     *
+     * - Engines with transactional DDL run the plan in one transaction: a failure rolls
+     *   everything back and nothing is reported as applied.
+     * - Otherwise (MySQL, MariaDB: each DDL statement commits) the statements run in
+     *   order and stop at the first failure; `applied` lists those that took effect.
+     * - Statements the engine ignores inside a transaction (SQLite's PRAGMA lines) run
+     *   before and after it; the closing ones run even when the plan fails.
+     */
+    public function applySchemaPlan(SchemaChangePlan $plan, QueryOptions $options): SchemaApplyResult
+    {
+        $started = hrtime(true);
+        $elapsed = static fn (): float => (hrtime(true) - $started) / 1e6;
+        $statements = $plan->statements;
+        $prefix = [];
+        $suffix = [];
+
+        while ($statements !== [] && $this->runsOutsideTransaction($statements[0])) {
+            $prefix[] = array_shift($statements);
+        }
+
+        while ($statements !== [] && $this->runsOutsideTransaction($statements[count($statements) - 1])) {
+            array_unshift($suffix, array_pop($statements));
+        }
+
+        $offset = count($prefix);
+        $transactional = $this->schemaDdlIsTransactional() && $plan->atomic;
+        $applied = [];
+
+        try {
+            foreach ($prefix as $statement) {
+                $this->executeQuery($statement, [], $options);
+            }
+
+            if ($transactional) {
+                $this->pdo()->exec($this->beginTransactionSql());
+            }
+
+            foreach ($statements as $index => $statement) {
+                try {
+                    $problem = $this->schemaStatementProblem($statement, $this->executeQuery($statement, [], $options));
+                } catch (QueryExecutionException $exception) {
+                    if ($transactional) {
+                        $this->rollBackTransaction();
+                    }
+
+                    return new SchemaApplyResult(false, $transactional ? [] : $applied, $offset + $index, $exception->errorCode(), $exception->getMessage(), $elapsed());
+                }
+
+                if ($problem !== null) {
+                    if ($transactional) {
+                        $this->rollBackTransaction();
+                    }
+
+                    return new SchemaApplyResult(false, $transactional ? [] : $applied, $offset + $index, 'schema_check_failed', $problem, $elapsed());
+                }
+
+                $applied[] = $statement;
+            }
+
+            if ($transactional) {
+                $this->pdo()->exec('COMMIT');
+            }
+        } catch (Throwable $exception) {
+            // Lost connection, failed COMMIT, a bug…: nothing may stay half-applied.
+            try {
+                $this->rollBackTransaction();
+            } catch (Throwable) {
+                // The original error is the one to report.
+            }
+
+            throw $exception instanceof PDOException ? $this->classifyStatementError($exception, $options) : $exception;
+        } finally {
+            foreach ($suffix as $statement) {
+                try {
+                    $this->executeQuery($statement, [], $options);
+                } catch (Throwable) {
+                    // Restoring session settings must not hide the outcome.
+                }
+            }
+        }
+
+        return new SchemaApplyResult(true, [...$prefix, ...$applied, ...$suffix], timeMs: $elapsed());
+    }
+
+    /**
+     * Whether DDL can be rolled back in this engine (PostgreSQL, SQLite).
+     */
+    protected function schemaDdlIsTransactional(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Statements of a schema plan to run outside its transaction.
+     */
+    protected function runsOutsideTransaction(string $statement): bool
+    {
+        return false;
+    }
+
+    /**
+     * Why a statement that ran must still fail the plan (null when it is fine).
+     */
+    protected function schemaStatementProblem(string $statement, QueryResult $result): ?string
+    {
+        return null;
     }
 
     /**

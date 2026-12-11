@@ -6,6 +6,7 @@ namespace Tests\Fixtures\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
@@ -19,8 +20,14 @@ use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\BoundStatement;
 use App\Data\Database\Records\RowChange;
+use App\Data\Database\Schema\ReferencingForeignKey;
+use App\Data\Database\Schema\SchemaApplyResult;
+use App\Data\Database\Schema\SchemaChangePlan;
+use App\Data\Database\Schema\SchemaWarning;
+use App\Data\Database\Schema\TableDefinition;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
+use App\Enums\TableAction;
 use App\Exceptions\Database\NotConnectedException;
 use Throwable;
 
@@ -28,7 +35,7 @@ use Throwable;
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterface
+abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterface, SchemaEditorInterface
 {
     /** @var list<TableInfo> What getTables() reports (any database and schema). */
     public static array $tables = [];
@@ -75,6 +82,29 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
     /** @var list<string> Names getDatabases() reports. */
     public static array $databases = [];
 
+    /** @var array<string, TableDefinition> What readTableDefinition() reports, by table name. */
+    public static array $definitions = [];
+
+    /** What planTableChange() returns (default: one "ALTER <table>" statement). */
+    public static ?SchemaChangePlan $plan = null;
+
+    /** What applySchemaPlan() returns (default: every statement applied). */
+    public static ?SchemaApplyResult $applyResult = null;
+
+    /** @var list<SchemaChangePlan> Plans passed to applySchemaPlan(). */
+    public static array $appliedPlans = [];
+
+    /** @var list<ReferencingForeignKey> What referencingForeignKeys() reports. */
+    public static array $referencing = [];
+
+    /**
+     * When set, applySchemaPlan() replaces the definitions with these (the table as the
+     * applied plan left it).
+     *
+     * @var array<string, TableDefinition>|null
+     */
+    public static ?array $definitionsAfterApply = null;
+
     private bool $connected = false;
 
     public static function reset(): void
@@ -95,11 +125,17 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
         self::$tableDataRequests = [];
         self::$changeAffected = 1;
         self::$keyCount = 1;
+        self::$definitions = [];
+        self::$plan = null;
+        self::$applyResult = null;
+        self::$appliedPlans = [];
+        self::$referencing = [];
+        self::$definitionsAfterApply = null;
     }
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing]);
     }
 
     public function connect(ConnectionConfig $config): void
@@ -289,6 +325,62 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
         $this->ensureConnected();
         self::$log[] = 'commit';
         self::$transactionOpen = false;
+    }
+
+    public function readTableDefinition(TableReference $table): ?TableDefinition
+    {
+        $this->ensureConnected();
+        self::$log[] = 'read-definition:'.$table->name;
+
+        return self::$definitions[$table->name] ?? null;
+    }
+
+    public function planTableChange(?TableDefinition $current, TableDefinition $desired): SchemaChangePlan
+    {
+        $this->ensureConnected();
+
+        return self::$plan ?? new SchemaChangePlan(['ALTER '.$desired->table->name], [], true);
+    }
+
+    public function applySchemaPlan(SchemaChangePlan $plan, QueryOptions $options): SchemaApplyResult
+    {
+        $this->ensureConnected();
+        self::$appliedPlans[] = $plan;
+
+        if (self::$definitionsAfterApply !== null && (self::$applyResult === null || self::$applyResult->succeeded)) {
+            self::$definitions = self::$definitionsAfterApply;
+        }
+
+        return self::$applyResult ?? new SchemaApplyResult(true, $plan->statements, timeMs: 1.0);
+    }
+
+    public function planTableAction(TableReference $table, TableAction $action, ?string $newName, bool $cascade): SchemaChangePlan
+    {
+        $this->ensureConnected();
+        $statement = strtoupper($action->value).' '.$table->name.($newName !== null ? ' TO '.$newName : '').($cascade ? ' CASCADE' : '');
+        $warnings = $action === TableAction::Rename ? [] : [new SchemaWarning($action->value, 'Data will be lost.', true)];
+
+        return new SchemaChangePlan([$statement], $warnings, true);
+    }
+
+    public function referencingForeignKeys(TableReference $table): array
+    {
+        $this->ensureConnected();
+
+        return self::$referencing;
+    }
+
+    public function schemaEditorInfo(): array
+    {
+        return [
+            'types' => ['int', 'varchar'],
+            'defaultExpressions' => ['CURRENT_TIMESTAMP'],
+            'referentialActions' => ['NO ACTION', 'CASCADE'],
+            'indexMethods' => [],
+            'supportsColumnOrder' => true,
+            'supportsAutoIncrement' => true,
+            'tableOptions' => ['comment'],
+        ];
     }
 
     public function quoteIdentifier(string $identifier): string

@@ -53,6 +53,8 @@ use PDOException;
  */
 class PostgreSqlDriver extends AbstractPdoDriver
 {
+    use PostgreSqlSchemaEditing;
+
     private const CURSOR = 'dbstudio_cursor';
 
     /** First words of the statements that control the user's transaction. */
@@ -90,6 +92,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::MaterializedViews,
             DriverFeature::Ssl,
             DriverFeature::RecordEditing,
+            DriverFeature::SchemaEditing,
         ], 63);
     }
 

@@ -55,6 +55,14 @@ return [
         'requests_per_minute' => (int) env('DB_CONNECTIONS_DATA_REQUESTS', 120),
     ],
 
+    // Table designer (Phase 6A): size limits of one save, and the request rate.
+    'schema' => [
+        'max_columns' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_COLUMNS', 1000),
+        'max_indexes' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_INDEXES', 256),
+        'max_foreign_keys' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_FOREIGN_KEYS', 256),
+        'requests_per_minute' => (int) env('DB_CONNECTIONS_SCHEMA_REQUESTS', 60),
+    ],
+
     // A reused connection idle for longer than this is pinged before use and reopened if dead.
     'ping_after_idle_seconds' => (int) env('DB_CONNECTIONS_PING_AFTER_IDLE', 30),
 

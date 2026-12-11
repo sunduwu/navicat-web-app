@@ -26,5 +26,9 @@ export const routes = {
         dataRows: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/rows`,
         dataCount: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/count`,
         dataChanges: (id: number) => `/connections/${encodeURIComponent(String(id))}/data/changes`,
+        schemaTable: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table`,
+        schemaPreview: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/preview`,
+        schemaApply: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/apply`,
+        schemaAction: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/action`,
     },
 } as const;

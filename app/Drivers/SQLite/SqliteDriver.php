@@ -41,6 +41,8 @@ use PDOException;
  */
 class SqliteDriver extends AbstractPdoDriver
 {
+    use SqliteSchemaEditing;
+
     public function type(): DatabaseType
     {
         return DatabaseType::SQLite;
@@ -56,6 +58,7 @@ class SqliteDriver extends AbstractPdoDriver
             DriverFeature::Explain,
             DriverFeature::Triggers,
             DriverFeature::RecordEditing,
+            DriverFeature::SchemaEditing,
         ], 1024);
     }
 

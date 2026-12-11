@@ -30,6 +30,8 @@ export const useLayoutStore = defineStore('layout', () => {
     const outputVisible = ref(initial.outputVisible);
     /** Incremented to request focus on the explorer search box. */
     const explorerSearchFocusRequest = ref(0);
+    /** Set when a database's objects changed (table designer): the explorer reloads that branch. */
+    const explorerReloadRequest = ref<{ connectionId: number; database: string; schema: string | null; nonce: number } | null>(null);
 
     watch([explorerVisible, outputVisible], () => {
         localStorage.setItem(
@@ -51,10 +53,16 @@ export const useLayoutStore = defineStore('layout', () => {
         explorerSearchFocusRequest.value++;
     }
 
+    function requestExplorerReload(connectionId: number, database: string, schema: string | null): void {
+        explorerReloadRequest.value = { connectionId, database, schema, nonce: (explorerReloadRequest.value?.nonce ?? 0) + 1 };
+    }
+
     return {
         explorerVisible,
         outputVisible,
         explorerSearchFocusRequest,
+        explorerReloadRequest,
+        requestExplorerReload,
         toggleExplorer,
         toggleOutput,
         focusExplorerSearch,

@@ -63,6 +63,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 max(1, (int) config('database-connections.data.requests_per_minute', 120)),
             )->by('db-data:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // Table designer: previews and changes read the live table (and may run DDL).
+            RateLimiter::for('database-schema', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.schema.requests_per_minute', 60)),
+            )->by('db-schema:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Database-wide object searches: one request may read every schema's
             // catalogue (once per cache lifetime), so they get a tighter budget.
             RateLimiter::for('database-search', fn (Request $request): Limit => Limit::perMinute(
@@ -118,6 +123,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 'run_not_found' => 404,
                 'run_in_progress' => 409,
                 'object_not_found' => 404,
+                'schema_stale', 'preview_mismatch' => 409,
                 default => 422,
             };
 

@@ -1,12 +1,19 @@
 <script setup lang="ts">
+import { usePage } from '@inertiajs/vue3';
 import { Eye, KeyRound, Link2, LoaderCircle, Plug, RefreshCw, Rows3, Table2, TriangleAlert } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
+import TableDesigner from '@/components/designer/TableDesigner.vue';
 import { structureParams, useObjectTabs } from '@/composables/useObjectTabs';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
+import { schemaApi } from '@/services/schema';
 import { useConnectionsStore } from '@/stores/connections';
+import { useLayoutStore } from '@/stores/layout';
+import { useWorkspaceStore } from '@/stores/workspace';
+import type { TableLocation } from '@/types/data';
 import type { TableStructure } from '@/types/explorer';
+import type { TableDefinitionRead } from '@/types/schema';
 import type { WorkspaceTab } from '@/types/workspace';
 
 const props = defineProps<{ tab: WorkspaceTab }>();
@@ -14,12 +21,20 @@ const props = defineProps<{ tab: WorkspaceTab }>();
 type Section = 'columns' | 'indexes' | 'foreignKeys';
 
 const store = useConnectionsStore();
+const workspace = useWorkspaceStore();
+const layout = useLayoutStore();
+const page$ = usePage();
 const { openStructure, openData } = useObjectTabs();
 
 const params = computed(() => structureParams(props.tab.params));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
 
 const structure = ref<TableStructure | null>(null);
+/** Tables of users who may change the schema open in the table designer. */
+const canDesign = computed(() => page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table');
+const design = ref<TableDefinitionRead | null>(null);
+// Exposed refs are unwrapped on the component instance: `dirty` is a plain boolean here.
+const designer = ref<{ dirty: boolean } | null>(null);
 const loading = ref(false);
 const error = ref<{ code: string; message: string } | null>(null);
 const section = ref<Section>('columns');
@@ -61,7 +76,11 @@ async function load(refresh = false): Promise<void> {
     error.value = null;
 
     try {
-        structure.value = await explorerApi.structure(location.connectionId, location.database, location.schema, location.table, refresh);
+        if (canDesign.value) {
+            design.value = await schemaApi.definition(location.connectionId, { database: location.database, schema: location.schema, table: location.table });
+        } else {
+            structure.value = await explorerApi.structure(location.connectionId, location.database, location.schema, location.table, refresh);
+        }
     } catch (caught) {
         const apiError = caught instanceof ApiError ? caught : null;
         error.value = { code: apiError?.code ?? 'unexpected', message: apiError?.message ?? 'Could not load the structure.' };
@@ -72,6 +91,32 @@ async function load(refresh = false): Promise<void> {
         }
     } finally {
         loading.value = false;
+    }
+}
+
+function reloadFromServer(): void {
+    if (designer.value?.dirty === true && !window.confirm('Reload the table from the server and discard your unsaved structure changes?')) {
+        return;
+    }
+
+    void load(true);
+}
+
+function saved(location: TableLocation): void {
+    const current = params.value;
+
+    if (!current) {
+        return;
+    }
+
+    layout.requestExplorerReload(current.connectionId, location.database, location.schema);
+
+    if (location.table !== current.table) {
+        // Renamed: the tab follows the table.
+        workspace.close(props.tab.id, true);
+        openStructure({ connectionId: current.connectionId, database: location.database, schema: location.schema, object: location.table, objectKind: 'table' });
+    } else {
+        void load();
     }
 }
 
@@ -139,7 +184,7 @@ function openReferenced(reference: { name: string; schema: string | null; databa
                 :class="params ? '' : 'ml-auto'"
                 :disabled="loading"
                 title="Reload from the server"
-                @click="load(true)"
+                @click="reloadFromServer"
             >
                 <RefreshCw class="size-3.5" :class="loading ? 'animate-spin' : ''" /> Refresh
             </button>
@@ -159,11 +204,25 @@ function openReferenced(reference: { name: string; schema: string | null; databa
             </button>
         </div>
 
-        <div v-else-if="!structure" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
+        <div v-else-if="canDesign ? !design : !structure" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
             <LoaderCircle class="size-4 animate-spin" /> Loading structure…
         </div>
 
-        <template v-else>
+        <TableDesigner
+            v-else-if="canDesign && design && params"
+            ref="designer"
+            :tab-id="tab.id"
+            :connection-id="params.connectionId"
+            :location="{ database: params.database, schema: params.schema, table: params.table }"
+            :definition="design.definition"
+            :version="design.version"
+            :info="design.info"
+            :referenced-by="design.referencedBy"
+            @saved="saved"
+            @reload="load(true)"
+        />
+
+        <template v-else-if="structure">
             <nav class="flex shrink-0 gap-0.5 border-b border-line px-3" role="tablist" aria-label="Structure sections">
                 <button
                     v-for="item in sections"

@@ -6,6 +6,7 @@ namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
@@ -18,10 +19,13 @@ use App\Data\Database\Query\RowFilter;
 use App\Data\Database\Query\SortClause;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\RowChange;
+use App\Data\Database\Schema\SchemaChangePlan;
+use App\Data\Database\Schema\TableDefinition;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
 use App\Enums\FilterOperator;
 use App\Enums\SortDirection;
+use App\Enums\TableAction;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
@@ -615,5 +619,250 @@ abstract class DriverIntegrationTestCase extends TestCase
         $defaults = $this->editor()->rowChangePreview($this->table('dbs_customers'), RowChange::insert([]));
         $this->assertMatchesRegularExpression('/^INSERT INTO .+ (DEFAULT VALUES|\(\) VALUES \(\));$/', $defaults);
         $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')), 'A preview runs nothing.');
+    }
+
+    // ---------------------------------------------------------------- table designer
+
+    /**
+     * Whether a failed plan leaves nothing behind (DDL inside a transaction).
+     */
+    protected function transactionalDdl(): bool
+    {
+        return true;
+    }
+
+    /**
+     * An integer type the engine accepts for a new auto-increment key.
+     */
+    abstract protected function integerType(): string;
+
+    /**
+     * The type of dbs_customers.email widened (a change of type). Not dbs_customers.name:
+     * PostgreSQL refuses type changes of columns a view uses.
+     */
+    protected function widenedEmailType(string $current): string
+    {
+        return str_replace('190', '191', $current); // 191: still within MariaDB 10.1's 767-byte utf8mb4 key limit
+    }
+
+    protected function schemaEditor(): SchemaEditorInterface
+    {
+        $this->assertTrue($this->driver->capabilities()->supports(DriverFeature::SchemaEditing));
+        $this->assertInstanceOf(SchemaEditorInterface::class, $this->driver);
+
+        return $this->driver;
+    }
+
+    protected function definition(string $table): TableDefinition
+    {
+        $definition = $this->schemaEditor()->readTableDefinition($this->table($table));
+        $this->assertNotNull($definition, "{$table} was not read.");
+
+        return $definition;
+    }
+
+    /**
+     * Plan the edited definition against the live one and run it.
+     *
+     * @param  callable(array<string, mixed>): array<string, mixed>  $edit
+     */
+    protected function changeTable(string $table, callable $edit): SchemaChangePlan
+    {
+        $current = $this->definition($table);
+        $desired = TableDefinition::fromArray($edit($current->toArray()), $current->table);
+        $plan = $this->schemaEditor()->planTableChange($current, $desired);
+        $result = $this->schemaEditor()->applySchemaPlan($plan, new QueryOptions);
+        $this->assertTrue($result->succeeded, (string) $result->message."\n".implode("\n", $plan->statements));
+
+        return $plan;
+    }
+
+    /**
+     * @param  array<string, mixed>  $definition
+     */
+    protected static function columnIndex(array $definition, string $name): int
+    {
+        foreach ($definition['columns'] as $index => $column) {
+            if ($column['name'] === $name) {
+                return $index;
+            }
+        }
+
+        self::fail("No column {$name}.");
+    }
+
+    public function test_reads_a_table_definition_with_a_stable_version(): void
+    {
+        $definition = $this->definition('dbs_customers');
+
+        $this->assertSame(['id', 'name', 'email', 'created_at', 'note'], array_map(static fn ($c) => $c->name, $definition->columns));
+        $this->assertSame(['id'], $definition->primaryKey);
+        $this->assertTrue($definition->column('id')?->autoIncrement);
+        $this->assertFalse($definition->column('name')?->nullable);
+        $this->assertTrue($definition->column('note')?->nullable);
+        $unique = array_values(array_filter($definition->indexes, static fn ($i) => $i->columns === ['email']));
+        $this->assertCount(1, $unique);
+        $this->assertTrue($unique[0]->unique());
+        $this->assertSame($definition->version(), $this->definition('dbs_customers')->version());
+
+        $orders = $this->definition('dbs_orders');
+        $this->assertCount(1, $orders->foreignKeys);
+        $this->assertSame(['customer_id'], $orders->foreignKeys[0]->columns);
+        $this->assertSame('dbs_customers', $orders->foreignKeys[0]->referencedTable);
+        $this->assertSame('CASCADE', strtoupper((string) $orders->foreignKeys[0]->onDelete));
+        $this->assertNull($this->schemaEditor()->readTableDefinition($this->table('dbs_missing')));
+    }
+
+    public function test_unchanged_definition_plans_nothing(): void
+    {
+        $definition = $this->definition('dbs_customers');
+
+        $this->assertTrue($this->schemaEditor()->planTableChange($definition, $definition)->isEmpty());
+        $orders = $this->definition('dbs_orders');
+        $this->assertTrue($this->schemaEditor()->planTableChange($orders, $orders)->isEmpty());
+    }
+
+    public function test_add_rename_retype_column_and_data_survives(): void
+    {
+        $this->driver->executeQuery("UPDATE dbs_customers SET note = 'keep me' WHERE name = 'Grace'");
+
+        $this->changeTable('dbs_customers', function (array $d): array {
+            $d['columns'][self::columnIndex($d, 'note')]['name'] = 'remark';
+            $email = self::columnIndex($d, 'email');
+            $d['columns'][$email]['type'] = $this->widenedEmailType($d['columns'][$email]['type']);
+            $d['columns'][] = ['name' => 'score', 'originalName' => null, 'type' => $this->integerType(), 'nullable' => true, 'default' => ['kind' => 'none', 'value' => null]];
+
+            return $d;
+        });
+
+        $after = $this->definition('dbs_customers');
+        $this->assertSame(['id', 'name', 'email', 'created_at', 'remark', 'score'], array_map(static fn ($c) => $c->name, $after->columns));
+        $this->assertStringContainsString('191', (string) $after->column('email')?->type);
+        $this->assertSame(
+            [['Grace', 'keep me', null]],
+            $this->driver->executeQuery('SELECT name, remark, score FROM dbs_customers WHERE remark IS NOT NULL')->rows,
+        );
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers')));
+    }
+
+    public function test_add_and_drop_index_and_foreign_key(): void
+    {
+        $this->changeTable('dbs_orders', function (array $d): array {
+            $d['foreignKeys'] = [];
+            $d['indexes'][] = ['name' => 'dbs_orders_pair_idx', 'originalName' => null, 'columns' => ['customer_id', 'total'], 'kind' => 'unique'];
+
+            return $d;
+        });
+
+        $after = $this->definition('dbs_orders');
+        $this->assertSame([], $after->foreignKeys);
+        $pair = array_values(array_filter($after->indexes, static fn ($i) => $i->columns === ['customer_id', 'total']));
+        $this->assertCount(1, $pair);
+        $this->assertTrue($pair[0]->unique());
+
+        $this->changeTable('dbs_orders', function (array $d): array {
+            $d['indexes'] = array_values(array_filter($d['indexes'], static fn (array $i): bool => $i['columns'] !== ['customer_id', 'total']));
+            $d['foreignKeys'][] = [
+                'name' => 'dbs_orders_customer_fk2', 'originalName' => null, 'columns' => ['customer_id'],
+                'referencedSchema' => $this->fixtureSchema(), 'referencedTable' => 'dbs_customers', 'referencedColumns' => ['id'],
+                'onUpdate' => null, 'onDelete' => 'RESTRICT',
+            ];
+
+            return $d;
+        });
+
+        $after = $this->definition('dbs_orders');
+        $this->assertCount(1, $after->foreignKeys);
+        $this->assertSame('RESTRICT', strtoupper((string) $after->foreignKeys[0]->onDelete));
+        $this->assertSame([], array_values(array_filter($after->indexes, static fn ($i) => $i->columns === ['customer_id', 'total'])));
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_orders')));
+    }
+
+    public function test_create_rename_and_drop_a_table_with_hostile_names(): void
+    {
+        $name = "it \"q`'x; \u{00FC}";
+        $column = "c \"o`'l";
+        $key = 'userId "k';
+        $reference = $this->table($name);
+        $desired = TableDefinition::fromArray([
+            'name' => $name,
+            'columns' => [
+                ['name' => $key, 'type' => $this->integerType(), 'nullable' => false, 'autoIncrement' => true, 'default' => ['kind' => 'none', 'value' => null]],
+                ['name' => $column, 'type' => 'varchar(50)', 'nullable' => true, 'default' => ['kind' => 'literal', 'value' => "it's -- \"x\""]],
+            ],
+            'primaryKey' => [$key],
+            'indexes' => [['name' => "ix \"q`'", 'columns' => [$column], 'kind' => 'index']],
+        ], $reference);
+
+        $plan = $this->schemaEditor()->planTableChange(null, $desired);
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($plan, new QueryOptions)->succeeded, implode("\n", $plan->statements));
+
+        $read = $this->definition($name);
+        $this->assertSame([$key, $column], array_map(static fn ($c) => $c->name, $read->columns));
+        $this->assertSame([$key], $read->primaryKey);
+        // What the designer reads must save back unchanged.
+        $this->assertSame([], $this->schemaEditor()->planTableChange($read, $read)->statements);
+        $this->assertSame("it's -- \"x\"", $read->column($column)?->default->value);
+        $this->assertSame([[$column]], array_map(static fn ($i) => $i->columns, $read->indexes));
+
+        $this->driver->executeQuery('INSERT INTO '.$this->driver->quoteIdentifier($name).' ('.$this->driver->quoteIdentifier($column).') VALUES (NULL)');
+
+        $renamed = $name.' 2';
+        $plan = $this->schemaEditor()->planTableAction($reference, TableAction::Rename, $renamed, false);
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($plan, new QueryOptions)->succeeded, implode("\n", $plan->statements));
+        $this->assertNull($this->schemaEditor()->readTableDefinition($reference));
+
+        $plan = $this->schemaEditor()->planTableAction($this->table($renamed), TableAction::Truncate, null, false);
+        $this->assertTrue($plan->destructive());
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($plan, new QueryOptions)->succeeded);
+        $this->assertSame(0, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM '.$this->driver->quoteIdentifier($renamed))));
+
+        $plan = $this->schemaEditor()->planTableAction($this->table($renamed), TableAction::Drop, null, false);
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($plan, new QueryOptions)->succeeded);
+        $this->assertNull($this->schemaEditor()->readTableDefinition($this->table($renamed)));
+    }
+
+    public function test_failed_plan_reports_failed_index(): void
+    {
+        $plan = new SchemaChangePlan(
+            ['CREATE INDEX dbs_tmp_idx ON dbs_customers (name)', 'DROP TABLE dbs_missing_table_x'],
+            [],
+            $this->transactionalDdl(),
+        );
+
+        $result = $this->schemaEditor()->applySchemaPlan($plan, new QueryOptions);
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame(1, $result->failedIndex);
+        $this->assertNotNull($result->message);
+        $indexes = array_map(static fn ($i) => $i->name, $this->definition('dbs_customers')->indexes);
+
+        if ($this->transactionalDdl()) {
+            $this->assertSame([], $result->applied);
+            $this->assertNotContains('dbs_tmp_idx', $indexes, 'The whole plan was rolled back.');
+        } else {
+            $this->assertSame(['CREATE INDEX dbs_tmp_idx ON dbs_customers (name)'], $result->applied);
+            $this->assertContains('dbs_tmp_idx', $indexes);
+        }
+
+        $this->assertFalse($this->driver->inTransaction());
+    }
+
+    public function test_referencing_foreign_keys_lists_incoming(): void
+    {
+        $incoming = $this->schemaEditor()->referencingForeignKeys($this->table('dbs_customers'));
+
+        $this->assertCount(1, $incoming);
+        $this->assertSame('dbs_orders', $incoming[0]->source->name);
+        $this->assertSame(['id'], $incoming[0]->referencedColumns);
+        $this->assertSame([], $this->schemaEditor()->referencingForeignKeys($this->table('dbs_orders')));
+    }
+
+    public function test_schema_editor_info_lists_types(): void
+    {
+        $info = $this->schemaEditor()->schemaEditorInfo();
+
+        $this->assertNotEmpty($info['types']);
+        $this->assertContains('CASCADE', $info['referentialActions']);
     }
 }

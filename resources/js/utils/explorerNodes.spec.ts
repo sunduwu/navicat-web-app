@@ -11,6 +11,7 @@ import {
     qualifiedName,
     routineNodes,
     schemaNodes,
+    tableGroupNode,
     triggerNodes,
 } from '@/utils/explorerNodes';
 
@@ -27,6 +28,16 @@ const object = (name: string, kind: ObjectMeta['kind'], rowEstimate: number | nu
 });
 
 describe('explorerNodes', () => {
+    it('tableGroupNode matches the tree ids of the Tables group', () => {
+        const [db] = databaseNodes(pgsql, [{ name: 'a/b', isSystem: false, charset: null, collation: null, sizeBytes: null }]);
+        const [schema] = schemaNodes(db!, [{ name: 'sales x', isSystem: false, owner: null }]);
+        const [group] = groupNodes(schema!, pgsql);
+        const [mysqlGroup] = groupNodes(databaseNodes(mysql, [{ name: 'shop', isSystem: false, charset: null, collation: null, sizeBytes: null }])[0]!, mysql);
+
+        expect(tableGroupNode(4, 'a/b', 'sales x')).toEqual(group);
+        expect(tableGroupNode(3, 'shop', null)).toEqual(mysqlGroup);
+    });
+
     it('builds collision-free ids for names with separators', () => {
         const [db] = databaseNodes(mysql, [{ name: 'a/b:c', isSystem: false, charset: null, collation: null, sizeBytes: null }]);
         const [group] = groupNodes(db!, mysql);

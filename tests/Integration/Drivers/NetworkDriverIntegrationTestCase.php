@@ -59,6 +59,70 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
         );
     }
 
+    public function test_a_running_statement_is_cancelled_from_another_connection(): void
+    {
+        $config = $this->config();
+        $prefix = $this->envPrefix();
+        $command = [PHP_BINARY];
+
+        if ($this->requiredExtension() === 'pdo_pgsql') {
+            $command = [...$command, '-d', 'extension=pdo_pgsql'];
+        }
+
+        // Credentials travel in the child's environment, never on its command line.
+        $environment = getenv() + [
+            'IT_DRIVER_CLASS' => $this->makeDriver()::class,
+            'IT_TYPE' => $config->type->value,
+            'IT_HOST' => (string) $config->host,
+            'IT_PORT' => (string) $config->port,
+            'IT_USERNAME' => (string) $config->username,
+            'IT_PASSWORD' => $this->env($prefix.'_PASSWORD') ?? '',
+            'IT_DATABASE' => (string) $config->database,
+            'IT_SLOW_SQL' => $this->slowStatement(),
+        ];
+        $process = proc_open(
+            [...$command, base_path('tests/Fixtures/Drivers/cancellation-child.php')],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            null,
+            $environment,
+        );
+        $this->assertIsResource($process);
+
+        try {
+            $sessionId = '';
+
+            for ($line = 0; $line < 5 && preg_match('/^\d+(:\d+)?$/', $sessionId) !== 1; $line++) {
+                $sessionId = trim((string) fgets($pipes[1]));
+            }
+
+            $this->assertMatchesRegularExpression('/^\d+(:\d+)?$/', $sessionId, 'The child reports its session id.');
+            usleep(800_000); // let the slow statement start
+
+            $started = microtime(true);
+            $this->assertTrue($this->driver->cancelSession($sessionId));
+            $outcome = trim((string) stream_get_contents($pipes[1]));
+
+            $this->assertStringStartsWith('error:', $outcome, 'The slow statement was interrupted.');
+            $this->assertLessThan(3.0, microtime(true) - $started);
+        } finally {
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($process);
+        }
+
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery('SELECT 1')), 'The cancelling connection stays usable.');
+    }
+
+    public function test_session_ids_are_reported(): void
+    {
+        $id = $this->driver->sessionId();
+
+        $this->assertNotNull($id);
+        $this->assertMatchesRegularExpression('/^\d+(:\d+)?$/', $id);
+        $this->assertSame($id, $this->driver->sessionId(), 'Stable for one connection.');
+    }
+
     public function test_wrong_password_is_an_authentication_error(): void
     {
         $driver = $this->makeDriver();

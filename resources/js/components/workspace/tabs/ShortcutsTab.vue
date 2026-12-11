@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { useAppCommands, type AppCommand } from '@/composables/useAppCommands';
+import { EDITOR_SHORTCUTS, useAppCommands, type AppCommand } from '@/composables/useAppCommands';
 
 const { commands } = useAppCommands();
 
 const groups: { title: string; items: AppCommand[] }[] = [
     {
         title: 'Workspace',
-        items: [commands.closeTab, commands.closeAllTabs, commands.nextTab, commands.previousTab],
+        items: [commands.newQuery, commands.closeTab, commands.closeAllTabs, commands.nextTab, commands.previousTab],
+    },
+    {
+        title: 'SQL Editor',
+        items: EDITOR_SHORTCUTS.map((entry, index) => ({ id: `editor-${index}`, label: entry.label, shortcut: entry.shortcut })),
     },
     {
         title: 'Layout',

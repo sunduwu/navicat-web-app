@@ -17,7 +17,8 @@
         "noEmit": true,
         "types": ["vite/client", "node"],
         "paths": {
-            "@/*": ["./resources/js/*"]
+            "@/*": ["./resources/js/*"],
+            "@monaco/*": ["./node_modules/monaco-editor/esm/vs/*"]
         }
     },
     "include": ["resources/js/**/*.ts", "resources/js/**/*.vue", "vite.config.ts", "vitest.config.ts"]

@@ -14,6 +14,7 @@ import {
     RefreshCw,
     RotateCw,
     Search,
+    SquareTerminal,
     Table2,
     TextSearch,
     Trash2,
@@ -30,6 +31,7 @@ import { useAppCommands } from '@/composables/useAppCommands';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useExplorerTree } from '@/composables/useExplorerTree';
 import { useObjectTabs } from '@/composables/useObjectTabs';
+import { useQueryTabs } from '@/composables/useQueryTabs';
 import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
@@ -61,8 +63,22 @@ const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
 const { openStructure, openObject } = useObjectTabs();
+const { openQuery } = useQueryTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
+const canExecuteSql = computed(() => page.props.auth.permissions.includes('sql.execute'));
+
+/** "New Query" on a node: a query tab on its connection, in its database. */
+function newQueryItem(location: ExplorerLocation): MenuEntry {
+    return {
+        type: 'item',
+        id: 'node-new-query',
+        label: 'New Query',
+        icon: SquareTerminal,
+        unavailable: canExecuteSql.value ? undefined : 'Requires the “Execute SQL” permission',
+        action: () => openQuery({ connectionId: location.connectionId, database: location.database ?? null }),
+    };
+}
 
 const searchInput = ref<HTMLInputElement | null>(null);
 const selectedId = ref<string | null>(null);
@@ -239,6 +255,8 @@ function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
     const manageHint = canManage.value ? undefined : 'Requires the “Manage connections” permission';
 
     return [
+        newQueryItem({ connectionId: profile.id }),
+        { type: 'separator' },
         ...(connected
             ? [
                   { type: 'item', id: 'conn-refresh', label: 'Refresh', icon: RefreshCw, disabled: busy, action: () => void refreshNode(rootNode(profile)) } as MenuEntry,
@@ -272,6 +290,7 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
     if (node.kind === 'table' || node.kind === 'view') {
         contextMenu.show(event, [
             { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, action: () => onOpen(node) },
+            ...(node.location ? [newQueryItem(node.location)] : []),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
         ]);
 
@@ -303,7 +322,10 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
     contextMenu.show(event, [
         { type: 'item', id: 'node-refresh', label: 'Refresh', icon: RefreshCw, action: () => void refreshNode(node) },
         ...(node.kind === 'database' || node.kind === 'schema'
-            ? [{ type: 'item', id: 'node-search', label: 'Search Objects…', icon: TextSearch, action: () => void searchIn(node) } as MenuEntry]
+            ? [
+                  { type: 'item', id: 'node-search', label: 'Search Objects…', icon: TextSearch, action: () => void searchIn(node) } as MenuEntry,
+                  ...(node.location ? [newQueryItem(node.location)] : []),
+              ]
             : []),
         ...(node.kind === 'object-group'
             ? []

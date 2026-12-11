@@ -13,11 +13,13 @@ use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\ResultColumn;
 use App\Data\Database\Query\TableDataRequest;
+use App\Enums\DriverFeature;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
+use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -189,6 +191,40 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface
         } finally {
             $this->safelyEndStatement($options, $succeeded);
         }
+    }
+
+    /**
+     * pdo_mysql and pdo_pgsql report the server's transaction status here, so a
+     * transaction started by a user's BEGIN statement counts. SqliteDriver overrides it.
+     */
+    public function inTransaction(): bool
+    {
+        return $this->pdo()->inTransaction();
+    }
+
+    public function rollBackTransaction(): void
+    {
+        if ($this->pdo === null) {
+            return;
+        }
+
+        try {
+            if ($this->inTransaction()) {
+                $this->pdo->exec('ROLLBACK');
+            }
+        } catch (DatabaseDriverException|PDOException) {
+            $this->disconnect();
+        }
+    }
+
+    public function sessionId(): ?string
+    {
+        return null;
+    }
+
+    public function cancelSession(string $sessionId): bool
+    {
+        throw UnsupportedFeatureException::feature($this->type(), DriverFeature::QueryCancellation);
     }
 
     public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult

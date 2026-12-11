@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
+use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
@@ -32,10 +33,30 @@ abstract class FakeDriver implements DatabaseDriverInterface
 
     public static ?ConnectionConfig $lastConfig = null;
 
+    /** @var array<string, QueryResult|Throwable> Scripted outcomes of executeQuery(), by exact SQL. */
+    public static array $queryResults = [];
+
+    /** @var list<array{sql: string, options: QueryOptions|null}> */
+    public static array $executed = [];
+
+    /** Simulated server-side transaction, opened by BEGIN and closed by COMMIT/ROLLBACK. */
+    public static bool $transactionOpen = false;
+
+    /** @var list<string> */
+    public static array $cancelled = [];
+
+    /** @var list<string> Names getDatabases() reports. */
+    public static array $databases = [];
+
     private bool $connected = false;
 
     public static function reset(): void
     {
+        self::$queryResults = [];
+        self::$executed = [];
+        self::$transactionOpen = false;
+        self::$cancelled = [];
+        self::$databases = [];
         self::$log = [];
         self::$failConnectWith = null;
         self::$pingResult = true;
@@ -96,7 +117,7 @@ abstract class FakeDriver implements DatabaseDriverInterface
 
     public function getDatabases(): array
     {
-        return [];
+        return array_map(static fn (string $name): DatabaseInfo => new DatabaseInfo($name), self::$databases);
     }
 
     public function getSchemas(string $database): array
@@ -147,8 +168,51 @@ abstract class FakeDriver implements DatabaseDriverInterface
     public function executeQuery(string $sql, array $bindings = [], ?QueryOptions $options = null): QueryResult
     {
         $this->ensureConnected();
+        self::$executed[] = ['sql' => $sql, 'options' => $options];
 
-        return QueryResult::affected(0, 0.0);
+        $keyword = strtoupper(strtok(ltrim($sql), " \n;") ?: '');
+
+        if ($keyword === 'BEGIN' && ($options === null || ! $options->readOnly)) {
+            self::$transactionOpen = true;
+        } elseif ($keyword === 'COMMIT' || $keyword === 'ROLLBACK') {
+            self::$transactionOpen = false;
+        }
+
+        $outcome = self::$queryResults[$sql] ?? QueryResult::affected(0, 0.0);
+
+        if ($outcome instanceof Throwable) {
+            throw $outcome;
+        }
+
+        return $outcome;
+    }
+
+    public function inTransaction(): bool
+    {
+        $this->ensureConnected();
+
+        return self::$transactionOpen;
+    }
+
+    public function rollBackTransaction(): void
+    {
+        self::$log[] = 'rollback';
+        self::$transactionOpen = false;
+    }
+
+    public function sessionId(): ?string
+    {
+        $this->ensureConnected();
+
+        return '4242';
+    }
+
+    public function cancelSession(string $sessionId): bool
+    {
+        $this->ensureConnected();
+        self::$cancelled[] = $sessionId;
+
+        return true;
     }
 
     public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult

@@ -48,6 +48,41 @@ interface QueryExecutorInterface
     public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult;
 
     /**
+     * Whether a transaction opened by the user's own statements (BEGIN, START
+     * TRANSACTION…) is still open on this connection.
+     *
+     * @throws NotConnectedException
+     */
+    public function inTransaction(): bool;
+
+    /**
+     * Roll back a transaction the user's statements left open. Does nothing when none
+     * is open; drops the connection if the rollback itself fails.
+     */
+    public function rollBackTransaction(): void;
+
+    /**
+     * The server's id for this connection's session, used to cancel its running
+     * statement from another connection. Null when the engine cannot cancel statements.
+     *
+     * @throws NotConnectedException
+     * @throws QueryExecutionException
+     */
+    public function sessionId(): ?string;
+
+    /**
+     * Cancel the statement running in another session of the same server (the session
+     * stays open). $sessionId comes from sessionId(), never from user input.
+     *
+     * @return bool Whether the server accepted the request.
+     *
+     * @throws UnsupportedFeatureException when the engine cannot cancel statements
+     * @throws QueryExecutionException
+     * @throws NotConnectedException
+     */
+    public function cancelSession(string $sessionId): bool;
+
+    /**
      * Quote a single identifier part (table, column, schema) in the engine's syntax,
      * escaping embedded quote characters: `a``b` (MySQL), "a""b" (PostgreSQL/Oracle/SQLite), [a]]b] (SQL Server).
      */

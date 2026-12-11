@@ -27,7 +27,10 @@ use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
+use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\UnsupportedFeatureException;
+use App\Support\Sql\SqlDialect;
+use App\Support\Sql\SqlSplitter;
 use PDO;
 use PDOException;
 
@@ -43,10 +46,17 @@ use PDOException;
  *   read-only statements use SET TRANSACTION READ ONLY (blocks DML and DDL) and are
  *   rolled back. Statements that cannot run in a transaction block (CREATE DATABASE,
  *   VACUUM…) are retried in autocommit mode with a session timeout, unless read-only.
+ * - Transaction control from the user (BEGIN, COMMIT, ROLLBACK, SAVEPOINT…) runs as
+ *   is, outside that wrapping. While the user's own transaction is open, statements run
+ *   inside it (the cursor probe uses a savepoint), so ROLLBACK undoes them. Read-only
+ *   statements are always wrapped and rolled back, so they cannot open a transaction.
  */
 class PostgreSqlDriver extends AbstractPdoDriver
 {
     private const CURSOR = 'dbstudio_cursor';
+
+    /** First words of the statements that control the user's transaction. */
+    private const TRANSACTION_CONTROL = ['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE', 'PREPARE'];
 
     private const SYSTEM_SCHEMAS = ['pg_catalog', 'information_schema'];
 
@@ -71,6 +81,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::TransactionalDdl,
             DriverFeature::Savepoints,
             DriverFeature::ReadOnlySessions,
+            DriverFeature::QueryCancellation,
             DriverFeature::Explain,
             DriverFeature::StoredFunctions,
             ...($this->versionNum === 0 || $this->versionNum >= 110000 ? [DriverFeature::StoredProcedures] : []),
@@ -86,6 +97,16 @@ class PostgreSqlDriver extends AbstractPdoDriver
         $options ??= new QueryOptions(timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
         $pdo = $this->pdo();
         $started = hrtime(true);
+
+        if (! $options->readOnly) {
+            if ($this->isTransactionControl($sql)) {
+                return $this->executeTransactionControl($sql, $bindings, $options, $started);
+            }
+
+            if ($pdo->inTransaction()) {
+                return $this->executeInUserTransaction($sql, $bindings, $options, $started);
+            }
+        }
 
         try {
             $pdo->beginTransaction();
@@ -588,6 +609,107 @@ class PostgreSqlDriver extends AbstractPdoDriver
         $pdo->exec('CLOSE '.self::CURSOR);
 
         return $result;
+    }
+
+    /**
+     * "pid:backend start (µs since the epoch)". Backend pids are reused once a session
+     * ends, so the start time identifies the session: cancelSession() refuses to signal a
+     * later session that happens to have the same pid.
+     */
+    public function sessionId(): ?string
+    {
+        try {
+            $row = $this->firstRow(
+                'SELECT pid, (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint FROM pg_stat_activity WHERE pid = pg_backend_pid()',
+            );
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+
+        return isset($row[0], $row[1]) && is_numeric($row[0]) && is_numeric($row[1]) ? $row[0].':'.$row[1] : null;
+    }
+
+    public function cancelSession(string $sessionId): bool
+    {
+        if (preg_match('/^(\d{1,10}):(\d{1,20})$/', $sessionId, $parts) !== 1) {
+            throw new QueryExecutionException('Invalid session id.');
+        }
+
+        try {
+            // Only the session that ran the statement: same pid AND same start time.
+            $statement = $this->pdo()->prepare(
+                'SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint = ?',
+            );
+            $statement->bindValue(1, (int) $parts[1], PDO::PARAM_INT);
+            $statement->bindValue(2, $parts[2], PDO::PARAM_STR);
+            $statement->execute();
+
+            return in_array($statement->fetchColumn(), [true, 't', 1], true);
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+    }
+
+    private function isTransactionControl(string $sql): bool
+    {
+        $words = (new SqlSplitter(SqlDialect::for(DatabaseType::PostgreSQL)))->leadingWords($sql, 2);
+
+        return match ($words[0] ?? null) {
+            null => false,
+            // START TRANSACTION / PREPARE TRANSACTION; PREPARE name AS … is not.
+            'START', 'PREPARE' => ($words[1] ?? null) === 'TRANSACTION',
+            default => in_array($words[0], self::TRANSACTION_CONTROL, true),
+        };
+    }
+
+    /**
+     * BEGIN, COMMIT, ROLLBACK… run as sent. No statement timeout: they return at once,
+     * and SET would fail inside a transaction aborted by an earlier error.
+     *
+     * @param  array<int|string, scalar|null>  $bindings
+     */
+    private function executeTransactionControl(string $sql, array $bindings, QueryOptions $options, int $started): QueryResult
+    {
+        try {
+            $statement = $this->pdo()->prepare($sql);
+            $this->bind($statement, $bindings);
+            $statement->execute();
+
+            return $this->readResult($statement, $options, $started);
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, $options);
+        }
+    }
+
+    /**
+     * A statement inside the user's open transaction: no commit or rollback here. An
+     * error aborts the user's transaction, as it would in psql, until they ROLLBACK.
+     *
+     * @param  array<int|string, scalar|null>  $bindings
+     */
+    private function executeInUserTransaction(string $sql, array $bindings, QueryOptions $options, int $started): QueryResult
+    {
+        $pdo = $this->pdo();
+
+        try {
+            $pdo->exec('SET LOCAL statement_timeout = '.($options->timeoutSeconds * 1000));
+            $pdo->exec('SAVEPOINT dbstudio_probe');
+            $result = $this->runAsCursor($sql, $bindings, $options, $started);
+
+            if ($result === null) {
+                $pdo->exec('ROLLBACK TO SAVEPOINT dbstudio_probe');
+                $statement = $pdo->prepare($sql);
+                $this->bind($statement, $bindings);
+                $statement->execute();
+                $result = $this->readResult($statement, $options, $started);
+            }
+
+            $pdo->exec('RELEASE SAVEPOINT dbstudio_probe');
+
+            return $result;
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, $options);
+        }
     }
 
     /**

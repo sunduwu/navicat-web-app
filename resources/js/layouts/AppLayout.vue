@@ -40,6 +40,7 @@ useShortcuts([
     { keys: SHORTCUTS.toggleTheme, handler: commands.toggleTheme.run, allowInInputs: true },
     { keys: SHORTCUTS.openSettings, handler: commands.openSettings.run, allowInInputs: true },
     { keys: SHORTCUTS.openShortcuts, handler: commands.openShortcuts.run, allowInInputs: true },
+    { keys: SHORTCUTS.newQuery, handler: () => commands.newQuery.run?.(), allowInInputs: true },
 ]);
 
 if (page.props.auth.user) {

@@ -16,5 +16,12 @@ export const routes = {
         testSettings: () => '/connections/test',
         explorer: (id: number, endpoint: 'databases' | 'schemas' | 'objects' | 'routines' | 'triggers' | 'structure' | 'definition' | 'search' | 'refresh') =>
             `/connections/${encodeURIComponent(String(id))}/explorer/${endpoint}`,
+        query: (id: number) => `/connections/${encodeURIComponent(String(id))}/query`,
+        cancelQuery: (id: number, runId: string) =>
+            `/connections/${encodeURIComponent(String(id))}/query/${encodeURIComponent(runId)}/cancel`,
+        queryHistory: () => '/query-history',
+        queryHistoryEntry: (id: number) => `/query-history/${encodeURIComponent(String(id))}`,
+        savedQueries: () => '/saved-queries',
+        savedQuery: (id: number) => `/saved-queries/${encodeURIComponent(String(id))}`,
     },
 } as const;

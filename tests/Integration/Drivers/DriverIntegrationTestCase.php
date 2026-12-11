@@ -78,6 +78,20 @@ abstract class DriverIntegrationTestCase extends TestCase
      */
     abstract protected function slowStatement(): string;
 
+    /**
+     * A statement that opens a read-write transaction, overriding a read-only default
+     * where the engine allows it.
+     */
+    protected function readWriteTransactionStatement(): string
+    {
+        return 'BEGIN';
+    }
+
+    private function notes(string $note): int
+    {
+        return $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM dbs_customers WHERE note = ?', [$note]));
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -377,6 +391,55 @@ abstract class DriverIntegrationTestCase extends TestCase
         } finally {
             $other->disconnect();
         }
+    }
+
+    public function test_user_transactions_commit_and_roll_back(): void
+    {
+        $driver = $this->driver;
+        $this->assertFalse($driver->inTransaction());
+
+        $driver->executeQuery('BEGIN');
+        $this->assertTrue($driver->inTransaction());
+        $driver->executeQuery("UPDATE dbs_customers SET note = 'tx' WHERE id = 1");
+        $this->assertSame(1, $this->notes('tx'), 'Visible inside the transaction.');
+        $driver->executeQuery('ROLLBACK');
+        $this->assertFalse($driver->inTransaction());
+        $this->assertSame(0, $this->notes('tx'));
+
+        $driver->executeQuery('BEGIN');
+        $driver->executeQuery("UPDATE dbs_customers SET note = 'kept' WHERE id <= 2");
+        $driver->executeQuery('COMMIT');
+        $this->assertFalse($driver->inTransaction());
+        $this->assertSame(2, $this->notes('kept'));
+
+        // A transaction left open is rolled back on request.
+        $driver->executeQuery('BEGIN');
+        $driver->executeQuery("UPDATE dbs_customers SET note = 'open' WHERE id = 3");
+        $driver->rollBackTransaction();
+        $this->assertFalse($driver->inTransaction());
+        $this->assertSame(0, $this->notes('open'));
+    }
+
+    public function test_read_only_statements_cannot_open_a_transaction(): void
+    {
+        $readOnly = new QueryOptions(readOnly: true);
+
+        try {
+            $this->driver->executeQuery($this->readWriteTransactionStatement(), [], $readOnly);
+        } catch (QueryExecutionException) {
+            // Refusing it is fine too.
+        }
+
+        $this->assertFalse($this->driver->inTransaction());
+
+        try {
+            $this->driver->executeQuery("UPDATE dbs_customers SET note = 'escaped'", [], $readOnly);
+            $this->fail('A read-only statement wrote after a read-write transaction statement.');
+        } catch (QueryExecutionException) {
+            // expected
+        }
+
+        $this->assertSame(0, $this->notes('escaped'));
     }
 
     public function test_statement_timeout_is_enforced(): void

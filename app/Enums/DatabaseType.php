@@ -81,6 +81,19 @@ enum DatabaseType: string
      * its own connection (PostgreSQL, CockroachDB). MySQL-family connections can read
      * any database's catalogue; SQLite has a single file.
      */
+    /**
+     * Whether a connection selects its default database when it opens (MySQL dbname,
+     * PostgreSQL database). The SQL editor then opens one connection per database. On
+     * the others (SQLite files, Oracle services) the database is fixed by the profile.
+     */
+    public function selectsDatabaseOnConnect(): bool
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB, self::PostgreSQL, self::CockroachDB, self::SQLServer => true,
+            self::SQLite, self::Oracle => false,
+        };
+    }
+
     public function databaseBoundConnections(): bool
     {
         return $this === self::PostgreSQL || $this === self::CockroachDB;

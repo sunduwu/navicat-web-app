@@ -9,6 +9,7 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     settings: 'Settings',
     structure: 'Structure',
     definition: 'Definition',
+    query: 'Query',
 };
 
 interface PersistedState {
@@ -144,6 +145,23 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
     }
 
+    function rename(id: string, title: string): void {
+        const tab = tabs.value.find((candidate) => candidate.id === id);
+
+        if (tab && title.trim() !== '') {
+            tab.title = title;
+        }
+    }
+
+    /** Merge new values into a tab's params (they are persisted with the workspace). */
+    function updateParams(id: string, params: WorkspaceTab['params']): void {
+        const tab = tabs.value.find((candidate) => candidate.id === id);
+
+        if (tab) {
+            tab.params = { ...tab.params, ...params };
+        }
+    }
+
     function cycle(direction: 1 | -1): void {
         if (tabs.value.length === 0) {
             return;
@@ -207,6 +225,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         closeAll,
         move,
         cycle,
+        rename,
+        updateParams,
         hydrate,
+        /** The user whose workspace this is (set by hydrate). */
+        owner,
     };
 });

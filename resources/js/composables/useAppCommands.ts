@@ -24,6 +24,7 @@ import {
     X,
 } from 'lucide-vue-next';
 import { computed, type Component } from 'vue';
+import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useTheme } from '@/composables/useTheme';
 import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
@@ -53,7 +54,19 @@ export const SHORTCUTS = {
     toggleTheme: 'Ctrl+Shift+L',
     openSettings: 'Ctrl+,',
     openShortcuts: 'F1',
+    newQuery: 'Alt+Q',
 } as const;
+
+/** SQL editor keys; handled by the editor itself, listed in the Keyboard Shortcuts tab. */
+export const EDITOR_SHORTCUTS: { label: string; shortcut: string }[] = [
+    { label: 'Run script (or the selection)', shortcut: 'Ctrl+Enter' },
+    { label: 'Run script (or the selection)', shortcut: 'F5' },
+    { label: 'Run the statement at the cursor', shortcut: 'Ctrl+Shift+Enter' },
+    { label: 'Stop the running query', shortcut: 'Ctrl+Shift+C' },
+    { label: 'Format SQL', shortcut: 'Ctrl+Shift+F' },
+    { label: 'Save script', shortcut: 'Ctrl+S' },
+    { label: 'Suggestions', shortcut: 'Ctrl+Space' },
+];
 
 const phase = (n: number): string => `Available in Phase ${n}`;
 
@@ -68,6 +81,19 @@ export function useAppCommands() {
     const theme = useTheme();
     const page = usePage();
     const canManageConnections = page.props.auth?.permissions?.includes('connections.manage') ?? false;
+    const canExecuteSql = page.props.auth?.permissions?.includes('sql.execute') ?? false;
+    const { openQuery } = useQueryTabs();
+
+    /** A new query tab on the connection and database of the active tab, if it has one. */
+    function newQuery(): void {
+        const params = workspace.activeTab ? queryParams(workspace.activeTab.params) : null;
+        const connectionId = params?.connectionId ?? null;
+
+        openQuery({
+            connectionId: connectionId !== null && connections.byId(connectionId) ? connectionId : null,
+            database: connectionId !== null ? (params?.database ?? null) : null,
+        });
+    }
 
     const commands = {
         newConnection: {
@@ -77,7 +103,14 @@ export function useAppCommands() {
             unavailable: canManageConnections ? undefined : 'Requires the “Manage connections” permission',
             run: canManageConnections ? () => connections.openCreate() : undefined,
         } as AppCommand,
-        newQuery: { id: 'new-query', label: 'New Query', icon: SquareTerminal, unavailable: phase(4) },
+        newQuery: {
+            id: 'new-query',
+            label: 'New Query',
+            icon: SquareTerminal,
+            shortcut: SHORTCUTS.newQuery,
+            unavailable: canExecuteSql ? undefined : 'Requires the “Execute SQL” permission',
+            run: canExecuteSql ? newQuery : undefined,
+        } as AppCommand,
         newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: phase(6) },
         newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: phase(6) },
         newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: phase(6) },

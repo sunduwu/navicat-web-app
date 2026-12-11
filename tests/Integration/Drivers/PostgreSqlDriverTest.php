@@ -174,4 +174,20 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
 
         $this->assertSame(2, $this->firstInt($this->driver->executeQuery('SELECT 2')));
     }
+
+    public function test_cancellation_only_reaches_the_session_that_was_recorded(): void
+    {
+        $id = (string) $this->driver->sessionId();
+        [$pid, $started] = explode(':', $id);
+
+        // Same pid, different start time: a later session that reused the pid.
+        $this->assertFalse($this->driver->cancelSession($pid.':'.((int) $started + 1)));
+
+        try {
+            $this->driver->cancelSession($pid);
+            $this->fail('A bare pid is not accepted.');
+        } catch (QueryExecutionException) {
+            $this->addToAssertionCount(1);
+        }
+    }
 }

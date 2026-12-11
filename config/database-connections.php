@@ -29,6 +29,23 @@ return [
         'hard_max_rows' => (int) env('DB_CONNECTIONS_HARD_MAX_ROWS', 50000),
     ],
 
+    /*
+    | SQL editor (Phase 4). One run executes a script statement by statement on one
+    | connection. Rows are capped per statement (the user's limit, at most hard_max_rows)
+    | and across the whole run (max_total_rows), so a script cannot exhaust PHP memory.
+    */
+    'editor' => [
+        'max_script_bytes' => (int) env('DB_CONNECTIONS_EDITOR_MAX_SCRIPT_BYTES', 1048576),
+        'max_statements' => (int) env('DB_CONNECTIONS_EDITOR_MAX_STATEMENTS', 500),
+        'max_result_sets' => (int) env('DB_CONNECTIONS_EDITOR_MAX_RESULT_SETS', 20),
+        'max_total_rows' => (int) env('DB_CONNECTIONS_EDITOR_MAX_TOTAL_ROWS', 100000),
+        'runs_per_minute' => (int) env('DB_CONNECTIONS_EDITOR_RUNS', 60),
+        // Newest entries kept per user; the SQL stored per entry is cut at history_sql_bytes.
+        'history_limit' => (int) env('DB_CONNECTIONS_EDITOR_HISTORY_LIMIT', 1000),
+        'history_sql_bytes' => (int) env('DB_CONNECTIONS_EDITOR_HISTORY_SQL_BYTES', 65536),
+        'saved_queries_limit' => (int) env('DB_CONNECTIONS_EDITOR_SAVED_LIMIT', 500),
+    ],
+
     // A reused connection idle for longer than this is pinged before use and reopened if dead.
     'ping_after_idle_seconds' => (int) env('DB_CONNECTIONS_PING_AFTER_IDLE', 30),
 

@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\Network\HostResolverInterface;
 use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\ConnectionLimits;
+use App\Data\Database\Editor\EditorLimits;
 use App\Enums\DatabaseType;
 use App\Services\Audit\AuditLogger;
 use App\Services\Database\ConnectionConfigFactory;
@@ -18,6 +19,7 @@ use App\Services\Database\DatabaseConnectionRegistry;
 use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use App\Services\Database\MetadataCache;
+use App\Services\Database\QueryRunRegistry;
 use App\Support\Database\ErrorMessageSanitizer;
 use App\Support\Network\DnsHostResolver;
 use App\Support\System\RuntimeExtensionInspector;
@@ -122,6 +124,14 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             $app->make(CacheRepository::class),
             $app->make(DatabaseConnectionRegistry::class),
             (int) $this->config($app)->get('database-connections.metadata_cache_seconds', 300),
+        ));
+
+        $this->app->singleton(EditorLimits::class, fn (Application $app): EditorLimits => EditorLimits::fromConfig(
+            (array) $this->config($app)->get('database-connections.editor', []),
+        ));
+
+        $this->app->singleton(QueryRunRegistry::class, fn (Application $app): QueryRunRegistry => new QueryRunRegistry(
+            $app->make(CacheRepository::class),
         ));
 
         $this->app->bind(AuditLogger::class, fn (Application $app): AuditLogger => new AuditLogger(

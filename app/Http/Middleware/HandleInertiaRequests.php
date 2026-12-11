@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Data\Database\Editor\EditorLimits;
 use App\Enums\Permission;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -51,6 +52,12 @@ class HandleInertiaRequests extends Middleware
                     static fn (Permission $permission): string => $permission->value,
                     array_filter(Permission::cases(), $user->hasPermission(...)),
                 )),
+            ],
+            // SQL editor limits (the server enforces them; the client uses them for its controls).
+            'editor' => fn (): array => [
+                'defaultMaxRows' => max(1, (int) config('database-connections.results.default_max_rows', 1000)),
+                'hardMaxRows' => max(1, (int) config('database-connections.results.hard_max_rows', 50000)),
+                'maxScriptBytes' => app(EditorLimits::class)->maxScriptBytes,
             ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),

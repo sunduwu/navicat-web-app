@@ -78,7 +78,10 @@ class WorkspaceTest extends TestCase
                 ])
                 ->where('auth.permissions', ['structure.view', 'sql.execute', 'records.modify', 'data.export'])
                 ->has('app.name')
-                ->has('app.version'));
+                ->has('app.version')
+                ->where('editor.defaultMaxRows', 1000)
+                ->where('editor.hardMaxRows', 50000)
+                ->has('editor.maxScriptBytes'));
     }
 
     public function test_page_html_does_not_contain_password_hash(): void

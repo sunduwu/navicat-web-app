@@ -38,6 +38,11 @@ export interface AppSharedProps {
         user: AuthUser | null;
         permissions: PermissionValue[];
     };
+    editor: {
+        defaultMaxRows: number;
+        hardMaxRows: number;
+        maxScriptBytes: number;
+    };
     flash: {
         success: string | null;
         error: string | null;

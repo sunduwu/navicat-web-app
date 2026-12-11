@@ -12,6 +12,7 @@ use App\Enums\DriverFeature;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
+use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 
 /**
@@ -92,6 +93,14 @@ class SqliteDriverTest extends DriverIntegrationTestCase
      * SQLite has no statement timeout reachable from PDO. The query timeout becomes the
      * busy timeout: a statement waiting on another connection's lock gives up after it.
      */
+    public function test_query_cancellation_is_unsupported(): void
+    {
+        $this->assertNull($this->driver->sessionId());
+        $this->expectException(UnsupportedFeatureException::class);
+
+        $this->driver->cancelSession('1');
+    }
+
     public function test_statement_timeout_is_enforced(): void
     {
         $this->assertFalse($this->driver->capabilities()->supports(DriverFeature::QueryCancellation));

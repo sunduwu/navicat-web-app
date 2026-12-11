@@ -53,6 +53,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 max(1, (int) config('database-connections.metadata_requests_per_minute', 240)),
             )->by('db-metadata:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // SQL editor runs: each one opens a connection and may run many statements.
+            RateLimiter::for('database-query', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.editor.runs_per_minute', 60)),
+            )->by('db-query:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Database-wide object searches: one request may read every schema's
             // catalogue (once per cache lifetime), so they get a tighter budget.
             RateLimiter::for('database-search', fn (Request $request): Limit => Limit::perMinute(
@@ -69,6 +74,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'active' => EnsureUserIsActive::class,
         ]);
+
+        // SQL is kept byte for byte: editor positions (statement ranges, the cursor) are
+        // line/column offsets into it, and saved scripts must not change.
+        $middleware->trimStrings(except: ['sql']);
 
         $middleware->redirectGuestsTo(fn (): string => route('login'));
         $middleware->redirectUsersTo(fn (): string => route('workspace'));
@@ -97,6 +106,8 @@ return Application::configure(basePath: dirname(__DIR__))
                 'connection_failed' => 502,
                 'connection_timeout' => 504,
                 'driver_unavailable' => 503,
+                'run_not_found' => 404,
+                'run_in_progress' => 409,
                 default => 422,
             };
 

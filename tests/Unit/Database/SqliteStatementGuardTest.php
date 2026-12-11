@@ -25,6 +25,7 @@ class SqliteStatementGuardTest extends TestCase
             'vacuum schema into' => ["vacuum main into 'x.db'"],
             'explain vacuum into' => ["EXPLAIN VACUUM INTO 'x.db'"],
             'batch' => ['SELECT 1; DELETE FROM t'],
+            'batch after a trigger body' => ['CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; END; DROP TABLE a'],
             'batch hidden after a string' => ["SELECT 'a;b'; DROP TABLE t"],
             'batch after an unterminated-looking backslash' => ["SELECT 'a\\'; ATTACH 'x' AS y"],
         ];
@@ -44,6 +45,7 @@ class SqliteStatementGuardTest extends TestCase
             'escaped quote' => ["SELECT 'it''s; ATTACH'"],
             'insert into' => ["INSERT INTO vacuum_log (note) VALUES ('ok')"],
             'plain vacuum' => ['VACUUM'],
+            'trigger body with several statements' => ['CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET x = CASE WHEN 1 THEN 2 END; DELETE FROM b; END'],
             'detach' => ['DETACH DATABASE x'],
             'semicolon in an unterminated block comment' => ['SELECT 1 /* ; ATTACH'],
         ];

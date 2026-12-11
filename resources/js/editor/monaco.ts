@@ -1,0 +1,96 @@
+/**
+ * The Monaco editor with only what the SQL editor needs: the editor and its standard
+ * features (find, suggest, folding, hover…) and the MySQL, PostgreSQL and generic SQL
+ * languages. monaco-editor's own entry also bundles the TypeScript, CSS, HTML and JSON
+ * language services (several MB), which DB Studio does not use.
+ *
+ * The import list mirrors node_modules/monaco-editor/esm/vs/editor/editor.main.js
+ * without its language imports; regenerate it when upgrading monaco-editor.
+ * Loaded lazily (dynamic import) by useMonaco, so it is a separate chunk.
+ */
+import '@monaco/editor/contrib/anchorSelect/browser/anchorSelect.js';
+import '@monaco/editor/contrib/bracketMatching/browser/bracketMatching.js';
+import '@monaco/editor/contrib/caretOperations/browser/transpose.js';
+import '@monaco/editor/contrib/clipboard/browser/clipboard.js';
+import '@monaco/editor/contrib/codeAction/browser/codeActionContributions.js';
+import '@monaco/editor/browser/widget/codeEditor/codeEditorWidget.js';
+import '@monaco/editor/contrib/codelens/browser/codelensController.js';
+import '@monaco/base/browser/ui/codicons/codicon/codicon.css';
+import '@monaco/editor/contrib/colorPicker/browser/colorPickerContribution.js';
+import '@monaco/editor/contrib/comment/browser/comment.js';
+import '@monaco/editor/contrib/contextmenu/browser/contextmenu.js';
+import '@monaco/editor/contrib/cursorUndo/browser/cursorUndo.js';
+import '@monaco/editor/browser/widget/diffEditor/diffEditor.contribution.js';
+import '@monaco/editor/contrib/diffEditorBreadcrumbs/browser/contribution.js';
+import '@monaco/editor/contrib/dnd/browser/dnd.js';
+import '@monaco/editor/contrib/documentSymbols/browser/documentSymbols.js';
+import '@monaco/editor/contrib/dropOrPasteInto/browser/dropIntoEditorContribution.js';
+import '@monaco/features/find/register.js';
+import '@monaco/editor/contrib/floatingMenu/browser/floatingMenu.contribution.js';
+import '@monaco/editor/contrib/folding/browser/folding.js';
+import '@monaco/editor/contrib/fontZoom/browser/fontZoom.js';
+import '@monaco/editor/contrib/format/browser/formatActions.js';
+import '@monaco/editor/contrib/gotoError/browser/gotoError.js';
+import '@monaco/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js';
+import '@monaco/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js';
+import '@monaco/editor/contrib/gpu/browser/gpuActions.js';
+import '@monaco/editor/contrib/hover/browser/hoverContribution.js';
+import '@monaco/editor/contrib/indentation/browser/indentation.js';
+import '@monaco/editor/contrib/inlayHints/browser/inlayHintsContribution.js';
+import '@monaco/editor/contrib/inlineCompletions/browser/inlineCompletions.contribution.js';
+import '@monaco/editor/contrib/inlineProgress/browser/inlineProgress.js';
+import '@monaco/editor/contrib/inPlaceReplace/browser/inPlaceReplace.js';
+import '@monaco/editor/contrib/insertFinalNewLine/browser/insertFinalNewLine.js';
+import '@monaco/editor/standalone/browser/inspectTokens/inspectTokens.js';
+import '@monaco/editor/standalone/browser/iPadShowKeyboard/iPadShowKeyboard.js';
+import '@monaco/editor/contrib/lineSelection/browser/lineSelection.js';
+import '@monaco/editor/contrib/linesOperations/browser/linesOperations.js';
+import '@monaco/editor/contrib/linkedEditing/browser/linkedEditing.js';
+import '@monaco/editor/contrib/links/browser/links.js';
+import '@monaco/editor/contrib/longLinesHelper/browser/longLinesHelper.js';
+import '@monaco/editor/contrib/middleScroll/browser/middleScroll.contribution.js';
+import '@monaco/editor/contrib/multicursor/browser/multicursor.js';
+import '@monaco/editor/contrib/parameterHints/browser/parameterHints.js';
+import '@monaco/editor/contrib/placeholderText/browser/placeholderText.contribution.js';
+import '@monaco/editor/standalone/browser/quickAccess/standaloneCommandsQuickAccess.js';
+import '@monaco/editor/standalone/browser/quickAccess/standaloneHelpQuickAccess.js';
+import '@monaco/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js';
+import '@monaco/editor/contrib/readOnlyMessage/browser/contribution.js';
+import '@monaco/editor/standalone/browser/referenceSearch/standaloneReferenceSearch.js';
+import '@monaco/editor/contrib/rename/browser/rename.js';
+import '@monaco/editor/contrib/sectionHeaders/browser/sectionHeaders.js';
+import '@monaco/editor/contrib/semanticTokens/browser/viewportSemanticTokens.js';
+import '@monaco/editor/contrib/smartSelect/browser/smartSelect.js';
+import '@monaco/editor/contrib/snippet/browser/snippetController2.js';
+import '@monaco/editor/contrib/stickyScroll/browser/stickyScrollContribution.js';
+import '@monaco/editor/contrib/suggest/browser/suggestInlineCompletions.js';
+import '@monaco/editor/standalone/browser/toggleHighContrast/toggleHighContrast.js';
+import '@monaco/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode.js';
+import '@monaco/editor/contrib/tokenization/browser/tokenization.js';
+import '@monaco/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter.js';
+import '@monaco/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators.js';
+import '@monaco/editor/contrib/wordHighlighter/browser/wordHighlighter.js';
+import '@monaco/editor/contrib/wordOperations/browser/wordOperations.js';
+import '@monaco/editor/contrib/wordPartOperations/browser/wordPartOperations.js';
+import '@monaco/editor/browser/coreCommands.js';
+import '@monaco/editor/contrib/caretOperations/browser/caretOperations.js';
+import '@monaco/editor/contrib/dropOrPasteInto/browser/copyPasteContribution.js';
+import '@monaco/editor/contrib/find/browser/findController.js';
+import '@monaco/editor/contrib/gotoSymbol/browser/goToCommands.js';
+import '@monaco/editor/contrib/gotoError/browser/markerSelectionStatus.js';
+import '@monaco/editor/contrib/semanticTokens/browser/documentSemanticTokens.js';
+import '@monaco/editor/contrib/structuralDiff/common/structuralDiff.contribution.js';
+import '@monaco/editor/contrib/suggest/browser/suggestController.js';
+import '@monaco/editor/common/standaloneStrings.js';
+import '@monaco/base/browser/ui/codicons/codicon/codicon-modifiers.css';
+import '@monaco/languages/definitions/mysql/register.js';
+import '@monaco/languages/definitions/pgsql/register.js';
+import '@monaco/languages/definitions/sql/register.js';
+import EditorWorker from '@monaco/editor/editor.worker.js?worker';
+
+self.MonacoEnvironment = {
+    // Only the base editor worker is needed (no language service workers).
+    getWorker: () => new EditorWorker(),
+};
+
+export * from '@monaco/editor/editor.api.js';

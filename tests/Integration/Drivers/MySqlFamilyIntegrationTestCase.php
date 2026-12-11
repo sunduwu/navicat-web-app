@@ -32,6 +32,11 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         return $this->database ??= 'dbstudio_it_'.strtolower(class_basename(static::class)).'_'.bin2hex(random_bytes(3));
     }
 
+    protected function readWriteTransactionStatement(): string
+    {
+        return 'START TRANSACTION READ WRITE';
+    }
+
     protected function slowStatement(): string
     {
         // A real workload. SLEEP() is not used: MariaDB 10.1 interrupts it at the limit

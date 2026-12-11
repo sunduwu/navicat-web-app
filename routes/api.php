@@ -5,7 +5,12 @@ declare(strict_types=1);
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
 use App\Http\Controllers\Api\ExplorerController;
+use App\Http\Controllers\Api\QueryController;
+use App\Http\Controllers\Api\QueryHistoryController;
+use App\Http\Controllers\Api\SavedQueryController;
 use App\Models\ConnectionProfile;
+use App\Models\QueryHistoryEntry;
+use App\Models\SavedQuery;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -23,6 +28,16 @@ use Illuminate\Support\Facades\Route;
 // {connection} only resolves profiles owned by the current user; anything else is 404,
 // so the API does not reveal whether another user's connection id exists.
 Route::bind('connection', static fn (string $value): ConnectionProfile => ConnectionProfile::query()
+    ->whereKey(ctype_digit($value) ? (int) $value : 0)
+    ->where('user_id', Auth::id())
+    ->firstOrFail());
+
+Route::bind('historyEntry', static fn (string $value): QueryHistoryEntry => QueryHistoryEntry::query()
+    ->whereKey(ctype_digit($value) ? (int) $value : 0)
+    ->where('user_id', Auth::id())
+    ->firstOrFail());
+
+Route::bind('savedQuery', static fn (string $value): SavedQuery => SavedQuery::query()
     ->whereKey(ctype_digit($value) ? (int) $value : 0)
     ->where('user_id', Auth::id())
     ->firstOrFail());
@@ -50,6 +65,13 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
 
         Route::post('disconnect', [ConnectionSessionController::class, 'disconnect'])->name('connections.disconnect');
 
+        // SQL editor. A run executes a whole script; cancel interrupts it from a second request.
+        Route::post('query', [QueryController::class, 'run'])->middleware('throttle:database-query')->name('query.run');
+        Route::post('query/{run}/cancel', [QueryController::class, 'cancel'])
+            ->whereUuid('run')
+            ->middleware('throttle:30,1')
+            ->name('query.cancel');
+
         // Database explorer (read-only metadata). Object names are query parameters.
         Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {
             Route::get('databases', [ExplorerController::class, 'databases'])->name('databases');
@@ -63,4 +85,16 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
             Route::post('refresh', [ExplorerController::class, 'refresh'])->name('refresh');
         });
     });
+
+    // The user's own SQL editor history and saved scripts.
+    Route::get('query-history', [QueryHistoryController::class, 'index'])->name('query-history.index');
+    Route::delete('query-history', [QueryHistoryController::class, 'clear'])->name('query-history.clear');
+    Route::get('query-history/{historyEntry}', [QueryHistoryController::class, 'show'])->name('query-history.show');
+    Route::delete('query-history/{historyEntry}', [QueryHistoryController::class, 'destroy'])->name('query-history.destroy');
+
+    Route::get('saved-queries', [SavedQueryController::class, 'index'])->name('saved-queries.index');
+    Route::post('saved-queries', [SavedQueryController::class, 'store'])->middleware('throttle:60,1')->name('saved-queries.store');
+    Route::get('saved-queries/{savedQuery}', [SavedQueryController::class, 'show'])->name('saved-queries.show');
+    Route::put('saved-queries/{savedQuery}', [SavedQueryController::class, 'update'])->middleware('throttle:60,1')->name('saved-queries.update');
+    Route::delete('saved-queries/{savedQuery}', [SavedQueryController::class, 'destroy'])->name('saved-queries.destroy');
 });

@@ -313,6 +313,29 @@ class SqliteDriver extends AbstractPdoDriver
         return false;
     }
 
+    /**
+     * pdo_sqlite does not see a transaction opened by a BEGIN statement, so ask the
+     * engine: BEGIN fails inside a transaction, and an empty one is rolled back at once.
+     */
+    public function inTransaction(): bool
+    {
+        $pdo = $this->pdo();
+
+        try {
+            $pdo->exec('BEGIN');
+        } catch (PDOException $exception) {
+            if (str_contains($exception->getMessage(), 'within a transaction')) {
+                return true;
+            }
+
+            throw $this->classifyStatementError($exception, null);
+        }
+
+        $pdo->exec('ROLLBACK');
+
+        return false;
+    }
+
     protected function beginStatement(QueryOptions $options): void
     {
         $this->pdo()->setAttribute(PDO::ATTR_TIMEOUT, $options->timeoutSeconds);
@@ -325,6 +348,11 @@ class SqliteDriver extends AbstractPdoDriver
     protected function endStatement(QueryOptions $options, bool $succeeded): void
     {
         if ($options->readOnly) {
+            // Like the other engines: a read-only statement never leaves a transaction open.
+            if ($this->inTransaction()) {
+                $this->pdo()->exec('ROLLBACK');
+            }
+
             $this->pdo()->exec('PRAGMA query_only = OFF');
         }
     }

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Drivers\SQLite;
 
+use App\Enums\DatabaseType;
 use App\Exceptions\Database\QueryExecutionException;
+use App\Support\Sql\SqlDialect;
+use App\Support\Sql\SqlSplitter;
 
 /**
  * Rejects SQLite statements that would escape the allowed-directory file policy, and
@@ -29,21 +32,16 @@ final class SqliteStatementGuard
      */
     public static function assertAllowed(string $sql): void
     {
+        // pdo_sqlite runs only the first statement and silently drops the rest. Count them
+        // with the editor's splitter, which knows trigger bodies (BEGIN … END).
+        if (count((new SqlSplitter(SqlDialect::for(DatabaseType::SQLite)))->split($sql)) > 1) {
+            throw new QueryExecutionException('Only one SQL statement can be executed per call.');
+        }
+
         $verb = null;
-        $statementEnded = false;
 
         foreach (self::tokens($sql) as $token) {
-            if ($statementEnded) {
-                if ($token !== ';') {
-                    throw new QueryExecutionException('Only one SQL statement can be executed per call.');
-                }
-
-                continue;
-            }
-
             if ($token === ';') {
-                $statementEnded = true;
-
                 continue;
             }
 

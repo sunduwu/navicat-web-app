@@ -20,9 +20,9 @@ const quickActions: AppCommand[] = [
 
 const roadmap = [
     { phase: 1, title: 'Foundation', detail: 'Auth, roles, layout, explorer shell, tabs, themes', done: true },
-    { phase: 2, title: 'Database connectivity', detail: 'Drivers (MySQL, MariaDB, PostgreSQL, SQLite), connection profiles', done: false },
-    { phase: 3, title: 'Database explorer', detail: 'Schema, table, column, index and FK browsing', done: false },
-    { phase: 4, title: 'SQL workspace', detail: 'Monaco editor, execution, results, history', done: false },
+    { phase: 2, title: 'Database connectivity', detail: 'Drivers (MySQL, MariaDB, PostgreSQL, SQLite), connection profiles', done: true },
+    { phase: 3, title: 'Database explorer', detail: 'Schema, table, column, index and FK browsing', done: true },
+    { phase: 4, title: 'SQL workspace', detail: 'Monaco editor, execution, results, history', done: true },
     { phase: 5, title: 'Data management', detail: 'Data grid, inline editing, filters, pagination', done: false },
     { phase: 6, title: 'Schema management', detail: 'Table designer, views, indexes, foreign keys', done: false },
     { phase: 7, title: 'Import & export', detail: 'CSV, JSON, SQL, XLSX, XML', done: false },

@@ -66,6 +66,7 @@ class MySqlDriver extends AbstractPdoDriver
             DriverFeature::Transactions,
             DriverFeature::Savepoints,
             DriverFeature::ReadOnlySessions,
+            DriverFeature::QueryCancellation,
             DriverFeature::Explain,
             DriverFeature::StoredProcedures,
             DriverFeature::StoredFunctions,
@@ -420,7 +421,48 @@ class MySqlDriver extends AbstractPdoDriver
     protected function endStatement(QueryOptions $options, bool $succeeded): void
     {
         if ($options->readOnly) {
-            $this->pdo()->exec('SET SESSION TRANSACTION READ WRITE');
+            $pdo = $this->pdo();
+
+            // START TRANSACTION READ WRITE overrides the session's READ ONLY default for
+            // that transaction: never let a read-only statement leave one open for the
+            // statements that follow it on this connection.
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+
+            $pdo->exec('SET SESSION TRANSACTION READ WRITE');
+        }
+    }
+
+    public function sessionId(): ?string
+    {
+        try {
+            $row = $this->firstRow('SELECT CONNECTION_ID()');
+        } catch (PDOException $exception) {
+            throw $this->classifyStatementError($exception, null);
+        }
+
+        return isset($row[0]) && is_numeric($row[0]) ? (string) $row[0] : null;
+    }
+
+    public function cancelSession(string $sessionId): bool
+    {
+        if (preg_match('/^\d{1,20}$/', $sessionId) !== 1) {
+            throw new QueryExecutionException('Invalid session id.');
+        }
+
+        try {
+            // KILL takes no bound parameter; the id is digits only. QUERY keeps the session.
+            $this->pdo()->exec('KILL QUERY '.$sessionId);
+
+            return true;
+        } catch (PDOException $exception) {
+            // 1094: unknown thread id (the statement already finished and the session closed).
+            if ($this->mysqlErrorNumber($exception) === 1094) {
+                return false;
+            }
+
+            throw $this->classifyStatementError($exception, null);
         }
     }
 

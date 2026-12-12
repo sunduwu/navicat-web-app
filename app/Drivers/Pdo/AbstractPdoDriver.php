@@ -7,6 +7,7 @@ namespace App\Drivers\Pdo;
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\RowExportInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
@@ -52,8 +53,10 @@ use Throwable;
  * is implemented by the concrete driver. Adding a new PDO engine means writing one
  * subclass; existing drivers are not touched.
  */
-abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, SchemaEditorInterface
+abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, SchemaEditorInterface
 {
+    use PdoRowExport;
+
     protected ?PDO $pdo = null;
 
     protected ?ConnectionConfig $config = null;
@@ -247,35 +250,10 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
 
     public function getTableData(TableReference $table, TableDataRequest $request, ?QueryOptions $options = null): QueryResult
     {
-        $columns = array_map(static fn (ColumnInfo $column): string => $column->name, $this->getColumns($table));
-
-        if ($columns === []) {
-            throw new QueryExecutionException(sprintf('Table "%s" does not exist or has no columns.', $table->displayName()));
-        }
-
-        $selected = $request->columns ?? $columns;
-        $filtered = array_map(static fn (FilterCondition $condition): string => $condition->column, $request->filter->conditions ?? []);
-
-        foreach ([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy), ...$filtered] as $name) {
-            if (! in_array($name, $columns, true)) {
-                throw new QueryExecutionException(sprintf('Unknown column "%s".', $name));
-            }
-        }
-
-        $from = $this->qualifiedTableName($table);
-        $bindings = [];
-        $where = $this->whereClause($request, $columns, $bindings);
-        $sql = 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$from.$where;
-
-        if ($request->orderBy !== []) {
-            $sql .= ' ORDER BY '.implode(', ', array_map(
-                fn ($sort): string => $this->quoteIdentifier($sort->column).' '.$sort->direction->sql(),
-                $request->orderBy,
-            ));
-        }
+        ['select' => $select, 'where' => $where, 'order' => $order, 'bindings' => $bindings] = $this->tableSelect($table, $request, $this->getColumns($table));
 
         // One row more than the page: "truncated" then means there is a next page.
-        $sql .= ' LIMIT ? OFFSET ?';
+        $sql = $select.$where.$order.' LIMIT ? OFFSET ?';
 
         $options ??= new QueryOptions(maxRows: $request->perPage, timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
         $page = $this->executeQuery($sql, [...$bindings, $request->perPage + 1, $request->offset()], new QueryOptions(
@@ -288,7 +266,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
             return $page;
         }
 
-        $count = $this->executeQuery('SELECT COUNT(*) FROM '.$from.$where, $bindings, new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
+        $count = $this->executeQuery('SELECT COUNT(*) FROM '.$this->qualifiedTableName($table).$where, $bindings, new QueryOptions(1, $options->timeoutSeconds, $options->readOnly));
 
         return new QueryResult(
             $page->columns,
@@ -299,6 +277,54 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
             is_numeric($count->rows[0][0] ?? null) ? (int) $count->rows[0][0] : null,
             $page->messages,
         );
+    }
+
+    /**
+     * The parts of the SELECT for a table request, without its page.
+     *
+     * @param  list<ColumnInfo>  $columns  Every column of the table.
+     * @return array{select: string, where: string, order: string, bindings: list<scalar|null>}
+     *
+     * @throws QueryExecutionException
+     */
+    private function tableSelect(TableReference $table, TableDataRequest $request, array $columns): array
+    {
+        if ($columns === []) {
+            throw new QueryExecutionException(sprintf('Table "%s" does not exist or has no columns.', $table->displayName()));
+        }
+
+        $names = array_map(static fn (ColumnInfo $column): string => $column->name, $columns);
+        $selected = $request->columns ?? $names;
+        $filtered = array_map(static fn (FilterCondition $condition): string => $condition->column, $request->filter->conditions ?? []);
+        $this->assertKnownColumns([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy), ...$filtered], $names);
+
+        $bindings = [];
+        $where = $this->whereClause($request, array_column($columns, 'dataType', 'name'), $bindings);
+
+        return [
+            'select' => 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$this->qualifiedTableName($table),
+            'where' => $where,
+            'order' => $request->orderBy === [] ? '' : ' ORDER BY '.implode(', ', array_map(
+                fn ($sort): string => $this->quoteIdentifier($sort->column).' '.$sort->direction->sql(),
+                $request->orderBy,
+            )),
+            'bindings' => $bindings,
+        ];
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @param  list<string>  $columns
+     *
+     * @throws QueryExecutionException
+     */
+    private function assertKnownColumns(array $names, array $columns): void
+    {
+        foreach ($names as $name) {
+            if (! in_array($name, $columns, true)) {
+                throw new QueryExecutionException(sprintf('Unknown column "%s".', $name));
+            }
+        }
     }
 
     public function rowChangeStatement(TableReference $table, RowChange $change): BoundStatement
@@ -752,6 +778,16 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     }
 
     /**
+     * A table's column where it is compared with a value of the user.
+     *
+     * @param  string  $type  The column's type (ColumnInfo::$dataType).
+     */
+    protected function comparedColumn(string $name, string $type): string
+    {
+        return $this->quoteIdentifier($name);
+    }
+
+    /**
      * The column as text, for "contains" filters and the search (any column type).
      */
     protected function textExpression(string $quotedColumn): string
@@ -786,7 +822,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
      * WHERE clause for the filter and the search ('' when there is neither), adding
      * their values to $bindings in order.
      *
-     * @param  list<string>  $columns  Every column of the table (the search looks in all of them).
+     * @param  array<array-key, string>  $columns  The types of every column of the table, by name (the search looks in all of them).
      * @param  list<scalar|null>  $bindings
      */
     private function whereClause(TableDataRequest $request, array $columns, array &$bindings): string
@@ -797,7 +833,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
             $conditions = [];
 
             foreach ($request->filter->conditions as $condition) {
-                $conditions[] = $this->filterCondition($condition, $bindings);
+                $conditions[] = $this->filterCondition($condition, $columns[$condition->column] ?? '', $bindings);
             }
 
             $parts[] = '('.implode($request->filter->matchAll ? ' AND ' : ' OR ', $conditions).')';
@@ -808,8 +844,8 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
         if ($search !== null) {
             $matches = [];
 
-            foreach ($columns as $column) {
-                $matches[] = $this->likeCondition($this->textExpression($this->quoteIdentifier($column)));
+            foreach ($columns as $column => $type) {
+                $matches[] = $this->likeCondition($this->textExpression($this->comparedColumn((string) $column, $type)));
                 $bindings[] = '%'.self::escapeLike($search).'%';
             }
 
@@ -822,9 +858,9 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     /**
      * @param  list<scalar|null>  $bindings
      */
-    private function filterCondition(FilterCondition $condition, array &$bindings): string
+    private function filterCondition(FilterCondition $condition, string $type, array &$bindings): string
     {
-        $column = $this->quoteIdentifier($condition->column);
+        $column = $this->comparedColumn($condition->column, $type);
         $value = (string) $condition->value;
         $compare = static function (string $operator) use ($column, $value, &$bindings): string {
             $bindings[] = $value;

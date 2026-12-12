@@ -9,7 +9,8 @@
         "php": "^8.2",
         "inertiajs/inertia-laravel": "^3.0",
         "laravel/framework": "^12.0",
-        "laravel/tinker": "^2.10.1"
+        "laravel/tinker": "^2.10.1",
+        "openspout/openspout": "^4.28"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
@@ -44,7 +45,7 @@
         ],
         "dev": [
             "Composer\\Config::disableProcessTimeout",
-            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"
+            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74,#86efac\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" \"php artisan queue:listen exports --queue=exports --tries=1 --timeout=0\" --names=server,queue,logs,vite,exports --kill-others"
         ],
         "test": [
             "@php artisan config:clear --ansi",
@@ -53,11 +54,11 @@
         "test:all": [
             "Composer\\Config::disableProcessTimeout",
             "@php artisan config:clear --ansi",
-            "@php -d extension=pdo_pgsql vendor/bin/phpunit"
+            "@php -d extension=pdo_pgsql -d extension=zip vendor/bin/phpunit"
         ],
         "test:integration": [
             "Composer\\Config::disableProcessTimeout",
-            "@php -d extension=pdo_pgsql vendor/bin/phpunit --testsuite Integration --display-skipped"
+            "@php -d extension=pdo_pgsql -d extension=zip vendor/bin/phpunit --testsuite Integration --display-skipped"
         ],
         "post-autoload-dump": [
             "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",

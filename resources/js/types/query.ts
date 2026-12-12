@@ -54,6 +54,13 @@ export interface QueryRun {
     statements: StatementResult[];
 }
 
+/** The script a run was made from, as it was sent. */
+export interface RunScript {
+    connectionId: number;
+    database: string | null;
+    sql: string;
+}
+
 export interface RunQueryPayload {
     runId: string;
     sql: string;

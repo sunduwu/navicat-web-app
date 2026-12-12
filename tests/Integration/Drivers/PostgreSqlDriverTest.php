@@ -5,16 +5,20 @@ declare(strict_types=1);
 namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RowExportInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Objects\ObjectReference;
 use App\Data\Database\Objects\ObjectSavePlan;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Schema\TableDefinition;
+use App\Data\Export\SqlExportOptions;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Enums\DatabaseObjectType;
 use App\Enums\ObjectAction;
+use App\Enums\SqlExportContent;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\SchemaChangeRejectedException;
@@ -28,6 +32,8 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
 {
     use ObjectEditingIntegration;
     use RoutineRunIntegration;
+    use RowExportIntegration;
+    use SqlExportIntegration;
 
     private ?string $database = null;
 
@@ -111,6 +117,7 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
             $this->database,
         ));
         $admin->exec(sprintf('DROP DATABASE IF EXISTS "%s"', $this->database));
+        $admin->exec(sprintf('DROP DATABASE IF EXISTS "%s_r" WITH (FORCE)', $this->database));
     }
 
     private function admin(string $database): PDO
@@ -536,5 +543,161 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
         $this->assertNotNull($recreated->routineId);
         $this->assertNotSame($function->lookupName, $recreated->routineId);
         $this->assertNotNull($this->objectEditor()->readObjectDefinition($this->objectRef(DatabaseObjectType::Function, 'dbs_fn', lookupName: $recreated->routineId)));
+    }
+
+    public function test_query_export_cannot_write_through_a_function_or_procedure(): void
+    {
+        $this->driver->executeQuery('CREATE FUNCTION dbs_sneak() RETURNS integer LANGUAGE plpgsql AS $$ BEGIN DELETE FROM dbs_orders; RETURN 1; END $$');
+        $this->assertExportRefused('SELECT dbs_sneak()');
+        $this->assertExportRefused('WITH gone AS (DELETE FROM dbs_orders RETURNING id) SELECT * FROM gone');
+        $this->assertExportRefused('DELETE FROM dbs_orders RETURNING id');
+        $this->assertExportRefused("SELECT set_config('transaction_read_only', 'off', false), dbs_sneak()");
+
+        $this->driver->executeQuery('CREATE PROCEDURE dbs_sneak_out() LANGUAGE plpgsql AS $$ BEGIN COMMIT; DELETE FROM dbs_orders; END $$');
+        $this->assertExportRefused('CALL dbs_sneak_out()');
+    }
+
+    public function test_query_export_runs_statements_a_cursor_cannot(): void
+    {
+        $exporter = $this->exporter();
+        $exporter->beginExport(30);
+        $this->assertNotSame([], $this->rowsOf($exporter->streamQuery('EXPLAIN SELECT * FROM dbs_customers')));
+        $this->assertNotSame([], $this->rowsOf($exporter->streamQuery('SHOW search_path')));
+        $exporter->endExport();
+    }
+
+    public function test_export_fails_when_the_connection_dies_half_way(): void
+    {
+        $this->createNumbers(60000);
+        $exporter = $this->exporter();
+        $session = (string) $this->driver->sessionId();
+        $exporter->beginExport(30);
+        $this->expectException(DatabaseDriverException::class);
+
+        foreach ($exporter->streamTable($this->table('dbs_numbers'), new TableDataRequest)->rows as $index => $row) {
+            if ($index === 0) {
+                $this->admin($this->fixtureDatabase())->exec('SELECT pg_terminate_backend('.(int) $session.')');
+            }
+        }
+    }
+
+    protected function restoreDatabaseName(): string
+    {
+        return $this->fixtureDatabase().'_r';
+    }
+
+    protected function emptyDatabase(): DatabaseDriverInterface
+    {
+        $name = $this->restoreDatabaseName();
+        $admin = $this->admin('postgres');
+        $admin->exec(sprintf('DROP DATABASE IF EXISTS "%s" WITH (FORCE)', $name));
+        $admin->exec(sprintf('CREATE DATABASE "%s"', $name));
+        $driver = $this->makeDriver();
+        $driver->connect($this->config(['database' => $name]));
+        $driver->executeQuery("SET datestyle = 'SQL, DMY'");
+        $driver->executeQuery("SET intervalstyle = 'sql_standard'");
+        $driver->executeQuery("SET timezone = 'Asia/Tokyo'");
+
+        return $driver;
+    }
+
+    protected function createTypesTable(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_types (
+            id integer GENERATED ALWAYS AS IDENTITY (INCREMENT BY 1 CACHE 5) PRIMARY KEY,
+            label varchar(100) DEFAULT \'it\'\'s\',
+            "Odd ""name""" numeric(20) CONSTRAINT dbs_types_positive CHECK ("Odd ""name""" > -2),
+            price numeric(20,5), ratio double precision, small real, flag boolean NOT NULL DEFAULT true,
+            day date, moment timestamp(3), stamp timestamptz, clock time, span interval,
+            body text COLLATE "C", raw bytea, doc jsonb, tags text[], net inet, uid uuid, numbers int4range, bits bit(8),
+            doubled numeric GENERATED ALWAYS AS (price * 2) STORED,
+            CONSTRAINT dbs_types_label UNIQUE (label, price)
+        )');
+        $this->driver->executeQuery('CREATE INDEX dbs_types_lower ON dbs_types (lower(label) DESC) WHERE flag');
+        $this->driver->executeQuery("COMMENT ON COLUMN dbs_types.label IS 'semi; colon''s'");
+        $this->driver->executeQuery("COMMENT ON TABLE dbs_types IS 'the types'");
+        $this->driver->executeQuery(
+            "INSERT INTO dbs_types (id, label, \"Odd \"\"name\"\"\", price, ratio, small, flag, day, moment, stamp, clock, span, body, raw, doc, tags, net, uid, numbers, bits)
+             OVERRIDING SYSTEM VALUE VALUES
+             (1, '', 12345678901234567890, 12345678901234.56789, 0.1, 16777217, false, '2024-02-29', '2024-02-29 23:59:59.123', '2024-03-31 01:30:00+02', '23:59:59.5', '-1 year 2 days -03:00:01', ?, '\\x00ff27', '{\"a\": \"b''\\\\n\"}', ARRAY['a,b', 'c\"d', NULL, '{}'], '10.0.0.0/8', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '[1,5)', B'10000001'),
+             (2, NULL, NULL, 'NaN', '-Infinity', '-0', true, 'infinity', NULL, NULL, NULL, NULL, '', '', 'null', '{}', NULL, NULL, 'empty', NULL)",
+            ["quote ' double \" back\\slash \\n \r\n\ttab ; -- /* \$\$ 😀 日本 ? :x"],
+        );
+        $this->driver->executeQuery("SELECT setval(pg_get_serial_sequence('dbs_types', 'id'), 7)");
+    }
+
+    protected function createTrigger(): void
+    {
+        $this->driver->executeQuery('CREATE FUNCTION dbs_touch_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$');
+        $this->driver->executeQuery('CREATE TRIGGER dbs_touch BEFORE UPDATE ON dbs_customers FOR EACH ROW EXECUTE PROCEDURE dbs_touch_fn()');
+    }
+
+    public function test_sql_export_reports_what_only_postgresql_has(): void
+    {
+        $this->driver->executeQuery("CREATE TYPE dbs_reporting.mood AS ENUM ('ok')");
+        $this->driver->executeQuery('CREATE SEQUENCE dbs_shared_seq');
+        $this->driver->executeQuery("CREATE TABLE dbs_special (id integer DEFAULT nextval('dbs_shared_seq'), m dbs_reporting.mood, ms dbs_reporting.mood[]) PARTITION BY RANGE (id)");
+        $this->driver->executeQuery('CREATE TABLE dbs_special_1 PARTITION OF dbs_special FOR VALUES FROM (0) TO (100)');
+        $this->driver->executeQuery('ALTER TABLE dbs_special ENABLE ROW LEVEL SECURITY');
+        $this->driver->executeQuery('GRANT SELECT ON dbs_special TO PUBLIC');
+        $this->driver->executeQuery('CREATE TABLE dbs_heir (extra integer) INHERITS (dbs_customers)');
+
+        [$sql, $omitted] = $this->sqlExport(['dbs_special', 'dbs_heir']);
+        $this->assertEqualsCanonicalizing([
+            'The column "id" of "dbs_special" takes its default from the sequence public.dbs_shared_seq, which is not in the file.',
+            'The column "m" of "dbs_special" has the type dbs_reporting.mood, which is not in the file.',
+            'The column "ms" of "dbs_special" has the type dbs_reporting.mood[], which is not in the file.',
+            '"dbs_special" is partitioned: the file creates one plain table with the rows of every partition.',
+            'The row-level security of "dbs_special" is not in the file.',
+            'The privileges on "dbs_special" are not in the file.',
+            '"dbs_heir" inherits from another table: the file creates it as a plain table.',
+        ], $omitted);
+        $this->assertStringNotContainsString('PARTITION', strtoupper((string) preg_replace('/^--.*$/m', '', $sql)));
+    }
+
+    public function test_exported_data_never_lowers_a_sequence(): void
+    {
+        [$structure] = $this->sqlExport(['dbs_customers'], new SqlExportOptions(SqlExportContent::Structure));
+        [$data] = $this->sqlExport(['dbs_customers'], new SqlExportOptions(SqlExportContent::Data));
+        $target = $this->emptyDatabase();
+        $this->runScript($target, $structure);
+        $target->executeQuery("SELECT setval(pg_get_serial_sequence('dbs_customers', 'id'), 90000)");
+        $this->runScript($target, $data);
+        $target->executeQuery("INSERT INTO dbs_customers (name, email) VALUES ('next', 'next@example.test')");
+        $this->assertGreaterThan(90000, $this->firstInt($target->executeQuery("SELECT id FROM dbs_customers WHERE name = 'next'")));
+        $target->disconnect();
+    }
+
+    /**
+     * PostgreSQL keeps one hidden key per partition of the referenced table.
+     */
+    public function test_sql_export_of_a_key_to_a_partitioned_table(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_parts (id integer PRIMARY KEY) PARTITION BY RANGE (id)');
+        $this->driver->executeQuery('CREATE TABLE dbs_parts_1 PARTITION OF dbs_parts FOR VALUES FROM (0) TO (10)');
+        $this->driver->executeQuery('CREATE TABLE dbs_parts_2 PARTITION OF dbs_parts FOR VALUES FROM (10) TO (20)');
+        $this->driver->executeQuery('CREATE TABLE dbs_uses (part_id integer REFERENCES dbs_parts (id))');
+        $this->driver->executeQuery('CREATE TABLE dbs_split (part_id integer REFERENCES dbs_parts (id)) PARTITION BY RANGE (part_id)');
+        $this->driver->executeQuery('CREATE TABLE dbs_split_1 PARTITION OF dbs_split FOR VALUES FROM (0) TO (20)');
+        $this->driver->executeQuery('INSERT INTO dbs_parts VALUES (1), (11)');
+        $this->driver->executeQuery('INSERT INTO dbs_uses VALUES (1), (11)');
+
+        [$sql] = $this->sqlExport(['dbs_uses', 'dbs_parts', 'dbs_split_1']);
+        $this->assertSame(2, substr_count($sql, 'FOREIGN KEY'), 'One for each table, also the one a partition inherits.');
+        $target = $this->emptyDatabase();
+        $this->runScript($target, $sql);
+        $this->assertSame(2, $this->firstInt($target->executeQuery('SELECT COUNT(*) FROM dbs_uses')));
+        $target->disconnect();
+    }
+
+    public function test_sql_export_names_the_schema(): void
+    {
+        $this->assertInstanceOf(RowExportInterface::class, $this->driver);
+        $this->driver->beginExport(30);
+        $structure = $this->driver->tableStructure(new TableReference('dbs_daily', 'dbs_reporting', $this->fixtureDatabase()));
+        $this->assertSame('"dbs_reporting"."dbs_daily"', $structure->target);
+        $this->assertStringStartsWith('CREATE TABLE "dbs_reporting"."dbs_daily" (', $structure->create[0]);
+        $this->assertCount(3, $this->rowsOf($this->driver->streamQuery('SELECT * FROM dbs_customers')), 'The search path is as before.');
+        $this->driver->endExport();
     }
 }

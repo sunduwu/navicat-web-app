@@ -1,12 +1,18 @@
 import { mount } from '@vue/test-utils';
-import { describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import QueryResults from '@/components/editor/QueryResults.vue';
+import { useExportsStore } from '@/stores/exports';
 import type { QueryRun, StatementResult } from '@/types/query';
 
 const permissions = { value: ['sql.execute', 'data.export'] };
 
 vi.mock('@inertiajs/vue3', () => ({
     usePage: () => ({ props: { auth: { permissions: permissions.value } } }),
+}));
+
+vi.mock('@/services/exports', () => ({
+    exportsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: ['zip'] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
 }));
 
 // The grid (AG Grid) is not under test here.
@@ -50,9 +56,11 @@ function run(statements: StatementResult[], overrides: Partial<QueryRun> = {}): 
     };
 }
 
-const props = { requestError: null, running: false, elapsedMs: 0, exportName: 'Query 1' };
+const props = { requestError: null, running: false, elapsedMs: 0, exportName: 'Query 1', script: null };
 
 describe('QueryResults', () => {
+    beforeEach(() => setActivePinia(createPinia()));
+
     it('shows the first result set after a successful run', async () => {
         const wrapper = mount(QueryResults, { props: { ...props, run: null } });
 
@@ -117,5 +125,40 @@ describe('QueryResults', () => {
         const wrapper = mount(QueryResults, { props: { ...props, run: null, requestError: { code: 'unknown_database', message: 'Database "x" does not exist.' } } });
 
         expect(wrapper.find('[role="alert"]').text()).toContain('Database "x" does not exist.');
+    });
+
+    it('exports the full result of the whole statement, cut from the script that ran', async () => {
+        const long = `SELECT ${'1 + '.repeat(1000)}1 AS n`;
+        const script = { connectionId: 7, database: null, sql: `SELECT 0;\n${long};\nSELECT 2` };
+        const wrapper = mount(QueryResults, { props: { ...props, run: null, script } });
+
+        await wrapper.setProps({
+            run: run([
+                statement({
+                    index: 1,
+                    // The API sends only the first 2,000 characters.
+                    sql: long.slice(0, 2000),
+                    range: { startLine: 2, startColumn: 1, endLine: 2, endColumn: long.length + 1 },
+                    hasResultSet: true,
+                    rowsOmitted: true,
+                }),
+            ]),
+        });
+        await wrapper.find('[data-testid="export-full"]').trigger('click');
+
+        expect(useExportsStore().dialog).toEqual({ kind: 'query', connectionId: 7, database: 'shop', sql: long, name: 'Query 1' });
+    });
+
+    it('has no full export without the script, or without the permission', async () => {
+        const result = run([statement({ hasResultSet: true, columns: [{ name: 'a', type: null }], rows: [[1]], rowCount: 1 })]);
+        const without = mount(QueryResults, { props: { ...props, run: null } });
+        await without.setProps({ run: result });
+        expect(without.find('[data-testid="export-full"]').exists()).toBe(false);
+
+        permissions.value = ['sql.execute'];
+        const denied = mount(QueryResults, { props: { ...props, run: null, script: { connectionId: 7, database: null, sql: 'SELECT 1' } } });
+        await denied.setProps({ run: result });
+        expect(denied.find('[data-testid="export-full"]').exists()).toBe(false);
+        permissions.value = ['sql.execute', 'data.export'];
     });
 });

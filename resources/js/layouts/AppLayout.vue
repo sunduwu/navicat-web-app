@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { router, usePage } from '@inertiajs/vue3';
 import { onBeforeUnmount, onMounted, watch } from 'vue';
+import ExportDialog from '@/components/export/ExportDialog.vue';
 import MainToolbar from '@/components/layout/MainToolbar.vue';
 import MenuBar from '@/components/layout/MenuBar.vue';
 import OutputPanel from '@/components/layout/OutputPanel.vue';
@@ -9,6 +10,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue';
 import { SHORTCUTS, useAppCommands } from '@/composables/useAppCommands';
 import { useResizable } from '@/composables/useResizable';
 import { useShortcuts } from '@/composables/useShortcuts';
+import { useExportsStore } from '@/stores/exports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -17,6 +19,7 @@ const page = usePage();
 const layout = useLayoutStore();
 const messages = useMessagesStore();
 const workspace = useWorkspaceStore();
+const exports = useExportsStore();
 const { commands } = useAppCommands();
 
 const sidebar = useResizable({ storageKey: 'dbstudio.sidebar.width', initial: 280, min: 200, max: 640 });
@@ -68,6 +71,10 @@ let removeNetworkErrorListener: (() => void) | undefined;
 onMounted(() => {
     messages.push('info', `Signed in as ${page.props.auth.user?.name} (${page.props.auth.user?.roleLabel}).`);
 
+    if (page.props.auth.permissions.includes('data.export')) {
+        exports.startWatching();
+    }
+
     removeExceptionListener = router.on('httpException', (event) => {
         messages.push('error', `Request failed with HTTP ${event.detail.response.status}.`);
     });
@@ -78,6 +85,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+    exports.stopWatching();
     removeExceptionListener?.();
     removeNetworkErrorListener?.();
 });
@@ -153,5 +161,6 @@ function onHandleKeydown(event: KeyboardEvent, resizer: typeof sidebar, axis: 'x
 
         <StatusBar />
         <ContextMenu />
+        <ExportDialog v-if="exports.dialog" :target="exports.dialog" @close="exports.closeDialog()" />
     </div>
 </template>

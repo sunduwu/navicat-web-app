@@ -2,7 +2,7 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status:** Phases 1 (Foundation) to 6 (Schema Management) are complete; Phase 7 (Import and Export) is next.
+**Status:** Phases 1 (Foundation) to 6 (Schema Management) and 7A (Export) are complete; Phase 7B (Import) is next.
 
 - Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
 - Phase 3 adds the lazily loaded database explorer (databases, schemas, tables, views, procedures, functions, triggers) with a metadata cache and database-wide object search, a Structure tab for columns, indexes and foreign keys, and a Definition tab for routine and trigger source. See [docs/phase-3-database-explorer.md](docs/phase-3-database-explorer.md).
@@ -10,6 +10,7 @@ A browser-based database management workspace inspired by Navicat. See `CLAUDE.m
 - Phase 5 adds a data tab per table and view: server-side paging, sorting, filters and search; inline editing, new and deleted rows kept pending until reviewed as SQL and applied in one transaction; copy and export of rows. See [docs/phase-5-data-management.md](docs/phase-5-data-management.md).
 - Phase 6A adds the table designer: create, alter, rename, truncate and drop tables; columns, primary key, indexes, foreign keys and options, with an engine-specific SQL preview, destructive-change acknowledgement and stale-structure detection. See [docs/phase-6a-table-designer.md](docs/phase-6a-table-designer.md).
 - Phase 6B adds object management: views, materialized views, procedures, functions and triggers edited as their `CREATE` statement with a checked preview; running routines with bound parameters; and table Analyze, Optimize and Vacuum. See [docs/phase-6b-object-management.md](docs/phase-6b-object-management.md).
+- Phase 7A adds background exports of tables, selected rows, several tables and full query results to CSV, TXT, JSON, XML, SQL and Excel. They need a queue worker: see [docs/phase-7a-export.md](docs/phase-7a-export.md).
 - Verification is still incomplete: MySQL has only been tested against MariaDB 10.1 (no MySQL 8 server is available); PostgreSQL and SQLite are tested against real servers.
 
 ## Stack
@@ -32,7 +33,10 @@ php artisan migrate
 php artisan db:seed           # creates admin@dbstudio.test (local only)
 npm run build                 # or: npm run dev (HMR)
 php artisan serve
+php artisan queue:work exports --queue=exports --tries=1 --timeout=0   # in a second terminal: writes exports
 ```
+
+`composer install` needs PHP's `zip` extension. Where `php.ini` does not load it, use `php -d extension=zip` as described in [docs/phase-7a-export.md](docs/phase-7a-export.md#starting-the-worker).
 
 There is no public registration. To create users:
 

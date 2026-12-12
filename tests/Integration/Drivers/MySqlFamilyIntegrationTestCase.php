@@ -4,18 +4,31 @@ declare(strict_types=1);
 
 namespace Tests\Integration\Drivers;
 
+use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\RowExportInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Objects\ObjectReference;
 use App\Data\Database\Objects\ObjectSavePlan;
+use App\Data\Database\Query\FilterCondition;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Query\RowFilter;
+use App\Data\Database\Query\SortClause;
+use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\RowChange;
 use App\Drivers\MySQL\MySqlObjectPlanner;
 use App\Enums\DatabaseObjectType;
+use App\Enums\FilterOperator;
+use App\Enums\SortDirection;
+use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Export\ExportFailedException;
+use App\Services\Export\SqlScript;
+use App\Services\Export\Writers\SqlWriter;
 use App\Support\Sql\CreateStatementParser;
 use PDO;
+use PHPUnit\Framework\Attributes\TestWith;
 
 /**
  * Shared fixture for MySQL-protocol engines. The scratch database is always named
@@ -25,6 +38,8 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
 {
     use ObjectEditingIntegration;
     use RoutineRunIntegration;
+    use RowExportIntegration;
+    use SqlExportIntegration;
 
     private ?string $database = null;
 
@@ -110,6 +125,7 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         }
 
         $this->admin()->exec("DROP DATABASE IF EXISTS `{$name}`");
+        $this->admin()->exec("DROP DATABASE IF EXISTS `{$name}_r`");
     }
 
     private function admin(): PDO
@@ -388,5 +404,200 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
 
         $this->assertTrue($result->succeeded, (string) $result->message);
         $this->assertSame($before, $this->objectEditor()->readObjectDefinition($procedure));
+    }
+
+    public function test_query_export_cannot_write_through_a_procedure(): void
+    {
+        $this->driver->executeQuery('CREATE PROCEDURE dbs_sneak() BEGIN DELETE FROM dbs_orders; SELECT 1; END');
+        $this->assertExportRefused('CALL dbs_sneak()');
+        $this->driver->executeQuery('CREATE PROCEDURE dbs_sneak_late() BEGIN SELECT 1; COMMIT; DELETE FROM dbs_orders; END');
+        $this->assertExportRefused('CALL dbs_sneak_late()');
+    }
+
+    public function test_query_export_refuses_several_results(): void
+    {
+        $this->driver->executeQuery('CREATE PROCEDURE dbs_two() BEGIN SELECT 1 AS a; SELECT 2 AS b; END');
+        $exporter = $this->exporter();
+        $exporter->beginExport(30);
+
+        try {
+            $this->rowsOf($exporter->streamQuery('CALL dbs_two()'));
+            $this->fail('Expected the second result to be reported.');
+        } catch (ExportFailedException $exception) {
+            $this->assertSame('several_results', $exception->errorCode);
+        } finally {
+            $exporter->endExport();
+        }
+    }
+
+    /**
+     * An error in the middle of an unbuffered result must not look like its end.
+     */
+    public function test_export_fails_when_the_statement_is_interrupted_half_way(): void
+    {
+        $this->createNumbers(60000);
+        $killer = $this->makeDriver();
+        $killer->connect($this->config());
+        $exporter = $this->exporter();
+        $session = (string) $this->driver->sessionId();
+        $exporter->beginExport(30);
+        $seen = 0;
+
+        try {
+            foreach ($exporter->streamQuery('SELECT a.label, b.n FROM dbs_numbers a CROSS JOIN dbs_numbers b')->rows as $row) {
+                if (++$seen === 1) {
+                    $this->assertTrue($killer->cancelSession($session));
+                }
+            }
+
+            $this->fail('Expected the interrupted result to fail.');
+        } catch (DatabaseDriverException) {
+            $this->assertLessThan(1000000, $seen);
+        } finally {
+            $exporter->endExport();
+            $killer->disconnect();
+        }
+    }
+
+    public function test_export_abandoned_half_way_does_not_read_the_rest(): void
+    {
+        $this->createNumbers(60000);
+        $exporter = $this->exporter();
+        $exporter->beginExport(30);
+
+        foreach ($exporter->streamQuery('SELECT a.label FROM dbs_numbers a CROSS JOIN dbs_numbers b')->rows as $row) {
+            break;
+        }
+
+        $started = microtime(true);
+        $exporter->endExport();
+        $this->assertLessThan(5.0, microtime(true) - $started);
+        $this->assertSame(1, $this->driver->executeQuery("UPDATE dbs_customers SET note = 'ok' WHERE id = 1")->affectedRows);
+    }
+
+    /**
+     * The file is in UTC, but a filter, a search or a key comes from the screen.
+     */
+    #[TestWith(['+07:00'])]
+    #[TestWith(['SYSTEM'])]
+    public function test_sql_export_chooses_rows_in_the_time_zone_of_the_session(string $zone): void
+    {
+        $this->driver->executeQuery("SET SESSION sql_mode = '', time_zone = '{$zone}'");
+        $this->driver->executeQuery('CREATE TABLE dbs_stamps (at TIMESTAMP NULL, n INT, PRIMARY KEY (n))');
+        $this->driver->executeQuery("INSERT INTO dbs_stamps VALUES ('2024-01-01 00:30:00', 1), ('2024-01-01 12:00:00', 2), ('2023-12-31 23:30:00', 3), (NULL, 4), ('0000-00-00 00:00:00', 5)");
+        $exporter = $this->exporter();
+        $exporter->beginExport(30);
+        $exporter->exportScriptFrame();
+        $numbers = $this->stampNumbers(...);
+        $where = static fn (FilterOperator $operator, ?string $value = null): TableDataRequest => new TableDataRequest(
+            orderBy: [new SortClause('n', SortDirection::Ascending)],
+            columns: ['n'],
+            filter: new RowFilter([new FilterCondition('at', $operator, $value)]),
+        );
+
+        $this->assertSame([1, 2], $numbers($where(FilterOperator::GreaterOrEqual, '2024-01-01 00:00:00')));
+        $this->assertSame([1, 2], $numbers($where(FilterOperator::StartsWith, '2024-01-01')));
+        $this->assertSame([4], $numbers($where(FilterOperator::IsNull)));
+        $this->assertSame([5], $numbers($where(FilterOperator::Equals, '0000-00-00 00:00:00')));
+        $this->assertSame([3], $numbers(new TableDataRequest(columns: ['n'], search: '2023-12-31 23:30')));
+        $this->assertSame([1], $numbers(new TableDataRequest(columns: ['n']), [['at' => '2024-01-01 00:30:00', 'n' => 1]]));
+        $exporter->endExport();
+
+        $exporter->beginExport(30);
+        $this->assertSame([1, 2], $numbers($where(FilterOperator::StartsWith, '2024-01-01')), 'Without a script nothing is converted.');
+        $exporter->endExport();
+    }
+
+    /**
+     * @param  list<array<string, scalar>>  $keys
+     * @return list<int>
+     */
+    private function stampNumbers(TableDataRequest $request, array $keys = []): array
+    {
+        return array_map(
+            fn (array $row): int => (int) $this->scalar($row[0]),
+            $this->rowsOf($this->exporter()->streamTable($this->table('dbs_stamps'), $request, $keys)),
+        );
+    }
+
+    /**
+     * The statement means what it meant in the query tab.
+     */
+    public function test_sql_export_runs_a_query_with_the_settings_of_the_session(): void
+    {
+        $this->driver->executeQuery("SET SESSION sql_mode = 'PIPES_AS_CONCAT,ANSI_QUOTES', time_zone = '+07:00'");
+        $driver = $this->driver;
+        $this->assertInstanceOf(RowExportInterface::class, $driver);
+        $path = (string) tempnam(sys_get_temp_dir(), 'dbs_export_');
+        $writer = new SqlWriter($driver->exportLiteral(...), $driver->quoteIdentifier(...));
+        $driver->beginExport(30);
+
+        try {
+            $writer->open($path);
+            (new SqlScript($driver, $writer))->query('copy', static function () use ($driver, $writer): void {
+                $stream = $driver->streamQuery("SELECT 'a' || 'b' AS \"text\", @@SESSION.time_zone AS zone, FROM_UNIXTIME(0) AS epoch");
+                $writer->startTable('', $stream->columns);
+
+                foreach ($stream->rows as $row) {
+                    $writer->row($row);
+                }
+
+                $writer->endTable();
+            });
+            $writer->close();
+            $sql = (string) file_get_contents($path);
+        } finally {
+            $writer->abort();
+            $driver->endExport();
+            @unlink($path);
+        }
+
+        $this->assertStringContainsString("('ab', '+07:00', '1970-01-01 07:00:00')", $sql);
+        $this->assertStringNotContainsString("time_zone = '+00:00'", $sql, 'The values are not in UTC.');
+    }
+
+    protected function restoreDatabaseName(): string
+    {
+        return $this->fixtureDatabase().'_r';
+    }
+
+    protected function emptyDatabase(): DatabaseDriverInterface
+    {
+        $name = $this->restoreDatabaseName();
+        $this->admin()->exec("DROP DATABASE IF EXISTS `{$name}`");
+        $this->admin()->exec("CREATE DATABASE `{$name}` CHARACTER SET latin1");
+        $driver = $this->makeDriver();
+        $driver->connect($this->config(['database' => $name]));
+        $driver->executeQuery("SET SESSION time_zone = '-03:00', sql_mode = 'STRICT_ALL_TABLES,ANSI_QUOTES,NO_ZERO_DATE,NO_BACKSLASH_ESCAPES'");
+
+        return $driver;
+    }
+
+    protected function createTypesTable(): void
+    {
+        $this->driver->executeQuery("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO,ANSI_QUOTES', time_zone = '+05:00'");
+        $this->driver->executeQuery("CREATE TABLE dbs_types (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            label VARCHAR(100) DEFAULT 'it''s' COMMENT 'semi; colon''s',
+            big BIGINT UNSIGNED, price DECIMAL(20,5), ratio DOUBLE, flag TINYINT(1), bits BIT(8),
+            day DATE, moment DATETIME, stamp TIMESTAMP NULL, clock TIME,
+            body LONGTEXT, raw BLOB, code VARBINARY(20), choice ENUM('a','b,c'), many SET('x','y'), place POINT,
+            doubled DECIMAL(21,5) AS (price * 2) VIRTUAL,
+            UNIQUE KEY dbs_types_label (label, big), KEY dbs_types_body (body(10)),
+            CHECK (big >= 0)
+        ) ENGINE=InnoDB CHARACTER SET utf8mb4 COMMENT='the types'");
+        $this->driver->executeQuery(
+            "INSERT INTO dbs_types (id, label, big, price, ratio, flag, bits, day, moment, stamp, clock, body, raw, code, choice, many, place) VALUES
+             (0, '', 18446744073709551615, 12345678901234.56789, 0.1, 1, b'10000001', '0000-00-00', '0000-00-00 00:00:00', '2024-02-29 23:59:59', '-12:30:00', ?, ?, 'ascii', 'b,c', 'x,y', POINT(1, -2.5)),
+             (1, NULL, NULL, -0.00001, -1.7976931348623157e308, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '', NULL, NULL, '', NULL),
+             (7, 'gone', 1, 1, 1, 1, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            ["quote ' double \" back\\slash \\n \r\n\ttab\0nul\x1a ; -- # /* 😀 日本", random_bytes(300)],
+        );
+        $this->driver->executeQuery('DELETE FROM dbs_types WHERE id = 7');
+    }
+
+    protected function createTrigger(): void
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_touch BEFORE UPDATE ON dbs_customers FOR EACH ROW SET NEW.note = 'touched'");
     }
 }

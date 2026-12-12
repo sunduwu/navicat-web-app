@@ -65,6 +65,19 @@ return [
         'requests_per_minute' => (int) env('DB_CONNECTIONS_SCHEMA_REQUESTS', 60),
     ],
 
+    // Background exports (Phase 7A): per user, per file, and how long files are kept.
+    'exports' => [
+        'max_pending' => (int) env('DB_CONNECTIONS_EXPORT_MAX_PENDING', 3),
+        'max_tables' => (int) env('DB_CONNECTIONS_EXPORT_MAX_TABLES', 200),
+        'max_selected_rows' => (int) env('DB_CONNECTIONS_EXPORT_MAX_SELECTED_ROWS', 5000),
+        'max_file_bytes' => (int) env('DB_CONNECTIONS_EXPORT_MAX_FILE_BYTES', 2147483648),
+        // An export stops before the disk has less than this left.
+        'min_free_bytes' => (int) env('DB_CONNECTIONS_EXPORT_MIN_FREE_BYTES', 524288000),
+        'timeout_seconds' => (int) env('DB_CONNECTIONS_EXPORT_TIMEOUT', 3600),
+        'retention_hours' => (int) env('DB_CONNECTIONS_EXPORT_RETENTION_HOURS', 24),
+        'requests_per_minute' => (int) env('DB_CONNECTIONS_EXPORT_REQUESTS', 20),
+    ],
+
     // A reused connection idle for longer than this is pinged before use and reopened if dead.
     'ping_after_idle_seconds' => (int) env('DB_CONNECTIONS_PING_AFTER_IDLE', 30),
 

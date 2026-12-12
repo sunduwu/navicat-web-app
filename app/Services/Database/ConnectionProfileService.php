@@ -11,6 +11,7 @@ use App\Exceptions\Database\DatabaseDriverException;
 use App\Models\ConnectionProfile;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Export\ExportService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use SensitiveParameter;
@@ -28,12 +29,16 @@ final class ConnectionProfileService
     /** Attributes that change how the server is reached; editing them disconnects. */
     private const CONNECTION_FIELDS = ['type', 'host', 'port', 'username', 'database', 'file_path', 'ssl_mode', 'connect_timeout', 'query_timeout'];
 
+    /** Attributes that say which server is read, and as whom. */
+    private const TARGET_FIELDS = ['type', 'host', 'port', 'username', 'file_path'];
+
     public function __construct(
         private readonly DatabaseConnectionManager $connections,
         private readonly DatabaseConnectionRegistry $registry,
         private readonly ConnectionConfigFactory $configs,
         private readonly AuditLogger $audit,
         private readonly MetadataCache $metadataCache,
+        private readonly ExportService $exports,
     ) {}
 
     /**
@@ -65,6 +70,11 @@ final class ConnectionProfileService
         }
 
         $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']);
+
+        if ($profile->isDirty(self::TARGET_FIELDS)) {
+            $this->exports->cancelForConnection($actor, $profile);
+        }
+
         $profile->save();
 
         if ($reconnectNeeded) {
@@ -94,6 +104,7 @@ final class ConnectionProfileService
 
     public function delete(User $actor, ConnectionProfile $profile): void
     {
+        $this->exports->cancelForConnection($actor, $profile);
         $this->connections->disconnect($profile->connectionKey());
         $this->registry->markDisconnected($actor->id, $profile->id);
 

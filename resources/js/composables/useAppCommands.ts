@@ -6,6 +6,7 @@ import {
     Database,
     Download,
     Eye,
+    FileDown,
     HardDrive,
     Info,
     Keyboard,
@@ -27,9 +28,12 @@ import { computed, type Component } from 'vue';
 import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useTheme } from '@/composables/useTheme';
 import { useConnectionsStore } from '@/stores/connections';
+import { useExportsStore } from '@/stores/exports';
 import { useLayoutStore } from '@/stores/layout';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { MenuActionItem, MenuDefinition } from '@/types/menu';
+import type { ExportTarget } from '@/types/exports';
+import { EXPORT_HINT, exportTarget } from '@/utils/exportMenus';
 import { routes } from '@/utils/routes';
 
 export interface AppCommand {
@@ -81,11 +85,21 @@ export function useAppCommands() {
     const workspace = useWorkspaceStore();
     const layout = useLayoutStore();
     const connections = useConnectionsStore();
+    const exports = useExportsStore();
     const theme = useTheme();
     const page = usePage();
     const canManageConnections = page.props.auth?.permissions?.includes('connections.manage') ?? false;
     const canExecuteSql = page.props.auth?.permissions?.includes('sql.execute') ?? false;
+    const canExport = page.props.auth?.permissions?.includes('data.export') ?? false;
     const { openQuery } = useQueryTabs();
+
+    /** What the explorer's selection exports, while its connection is open. */
+    const wizardTarget = computed<ExportTarget | null>(() => {
+        const node = layout.explorerSelection;
+        const profile = node?.location ? connections.byId(node.location.connectionId) : undefined;
+
+        return profile?.state.status === 'connected' ? exportTarget(node, profile.supportsSchemas) : null;
+    });
 
     /** A new query tab on the connection and database of the active tab, if it has one. */
     function newQuery(): void {
@@ -118,7 +132,27 @@ export function useAppCommands() {
         newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: FROM_EXPLORER },
         newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: FROM_EXPLORER },
         importWizard: { id: 'import', label: 'Import Wizard…', icon: Upload, unavailable: phase(7) },
-        exportWizard: { id: 'export', label: 'Export Wizard…', icon: Download, unavailable: phase(7) },
+        exportWizard: {
+            id: 'export',
+            label: 'Export Wizard…',
+            icon: Download,
+            /** A getter: it depends on what is selected in the explorer. */
+            get unavailable(): string | undefined {
+                if (!canExport) {
+                    return EXPORT_HINT;
+                }
+
+                return wizardTarget.value ? undefined : 'Select a table, a view or the place of its tables (a database or schema) of an open connection in the explorer first';
+            },
+            run: () => wizardTarget.value && exports.openDialog(wizardTarget.value),
+        } as AppCommand,
+        openExports: {
+            id: 'open-exports',
+            label: 'Exports',
+            icon: FileDown,
+            unavailable: canExport ? undefined : EXPORT_HINT,
+            run: canExport ? () => workspace.open('exports') : undefined,
+        } as AppCommand,
         backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },
         restore: { id: 'restore', label: 'Restore…', icon: ArchiveRestore, unavailable: phase(9) },
         userManagement: { id: 'users', label: 'User Management', icon: Users, unavailable: phase(9) },
@@ -260,6 +294,7 @@ export function useAppCommands() {
             items: [
                 item(commands.importWizard),
                 item(commands.exportWizard),
+                item(commands.openExports),
                 { type: 'separator' },
                 item(commands.backup),
                 item(commands.restore),

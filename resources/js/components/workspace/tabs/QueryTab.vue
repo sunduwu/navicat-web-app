@@ -28,7 +28,7 @@ import { useConnectionsStore } from '@/stores/connections';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ColumnMeta, DatabaseMeta, ObjectMeta } from '@/types/explorer';
-import type { QueryRun, SavedQuery, StatementResult } from '@/types/query';
+import type { QueryRun, RunScript, SavedQuery, StatementResult } from '@/types/query';
 import type { WorkspaceTab } from '@/types/workspace';
 import { loadDraft, pruneDrafts, removeDraft, saveDraft } from '@/utils/queryDrafts';
 
@@ -334,6 +334,8 @@ const elapsedMs = ref(0);
 let timer: number | undefined;
 
 const lastRun = ref<QueryRun | null>(null);
+/** The text lastRun ran; the editor may have changed since. */
+const lastScript = shallowRef<RunScript | null>(null);
 const requestError = ref<{ code: string; message: string } | null>(null);
 /** Where the text sent to the server started in the editor (a selection may start mid-document). */
 let runOrigin = { line: 1, column: 1 };
@@ -401,6 +403,7 @@ async function run(mode: 'script' | 'current'): Promise<void> {
 
     const id = profile.value.id;
     const runId = newRunId();
+    const script: RunScript = { connectionId: id, database: database.value, sql };
     running.value = { runId, startedAt: performance.now(), connectionId: id };
     elapsedMs.value = 0;
     timer = window.setInterval(() => {
@@ -415,12 +418,13 @@ async function run(mode: 'script' | 'current'): Promise<void> {
         const result = await queryApi.run(id, {
             runId,
             sql,
-            database: database.value,
+            database: script.database,
             maxRows: maxRows.value,
             stopOnError: stopOnError.value,
             cursor,
         });
 
+        lastScript.value = script;
         lastRun.value = result;
         markErrors(result);
         reportRun(result);
@@ -845,6 +849,7 @@ const results = useResizable({ storageKey: 'dbstudio.query.resultsHeight', initi
                         :running="running !== null"
                         :elapsed-ms="elapsedMs"
                         :export-name="tab.title"
+                        :script="lastScript"
                         @reveal="reveal"
                     />
                 </div>

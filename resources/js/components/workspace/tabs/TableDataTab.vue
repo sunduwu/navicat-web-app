@@ -32,9 +32,11 @@ import { useRowChanges, type RowRef } from '@/composables/useRowChanges';
 import { dataApi } from '@/services/data';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
+import { useExportsStore } from '@/stores/exports';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { RowFilter, RowsQuery, SortClause, TableLocation, TablePage } from '@/types/data';
+import type { ExportScope, RowKey } from '@/types/exports';
 import type { CellValue, ResultColumnMeta } from '@/types/query';
 import type { WorkspaceTab } from '@/types/workspace';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
@@ -47,6 +49,7 @@ const page$ = usePage();
 const store = useConnectionsStore();
 const workspace = useWorkspaceStore();
 const messages = useMessagesStore();
+const exports = useExportsStore();
 const contextMenu = useContextMenu();
 const { openStructure } = useObjectTabs();
 
@@ -359,7 +362,9 @@ function showFailure(caught: unknown, rows: RowRef[]): void {
 function exportRows(event: MouseEvent): void {
     const page = data.value;
 
-    if (!page || !params.value) {
+    const tab = params.value;
+
+    if (!page || !tab) {
         return;
     }
 
@@ -367,12 +372,32 @@ function exportRows(event: MouseEvent): void {
     const rows: CellValue[][] = selected.length > 0 ? selected.map((index) => page.rows[index] ?? []) : page.rows;
     const what = selected.length > 0 ? `${selected.length} Selected Row${selected.length > 1 ? 's' : ''}` : 'This Page';
     const columns: ResultColumnMeta[] = page.columns.map((column) => ({ name: column.name, type: column.dataType }));
-    const name = params.value.table.replace(/[^\w.-]+/g, '_');
+    const name = tab.table.replace(/[^\w.-]+/g, '_');
+    const keys = selected.map((index) => changes.keyOf(index));
+    // The server reads the rows itself: it gets the view and the keys, never the pending edits.
+    const openDialog = (scope?: ExportScope): void =>
+        exports.openDialog({
+            kind: 'table',
+            connectionId: tab.connectionId,
+            database: tab.database,
+            schema: tab.schema,
+            table: tab.table,
+            isView: isView.value,
+            columns: page.columns.map((column) => column.name),
+            view: { sort: query.value.sort, filter: query.value.filter, search: query.value.search },
+            selectedRows: selected.length,
+            selectedKeys: keys.every((key): key is RowKey => key !== null) ? keys : null,
+            ...(scope ? { scope } : {}),
+        });
 
     contextMenu.show(event, [
         { type: 'heading', label: `Export ${what} (saved values)` },
-        { type: 'item', id: 'export-csv', label: 'CSV', action: () => downloadText(`${name}.csv`, toCsv(columns, rows), 'text/csv;charset=utf-8') },
-        { type: 'item', id: 'export-json', label: 'JSON', action: () => downloadText(`${name}.json`, toJson(columns, rows), 'application/json') },
+        { type: 'item', id: 'export-csv', label: 'CSV', disabled: rows.length === 0, action: () => downloadText(`${name}.csv`, toCsv(columns, rows), 'text/csv;charset=utf-8') },
+        { type: 'item', id: 'export-json', label: 'JSON', disabled: rows.length === 0, action: () => downloadText(`${name}.json`, toJson(columns, rows), 'application/json') },
+        { type: 'separator' },
+        { type: 'heading', label: 'Export on the Server' },
+        { type: 'item', id: 'export-all', label: 'All Rows…', action: () => openDialog('all') },
+        { type: 'item', id: 'export-more', label: 'More Formats…', action: () => openDialog() },
     ]);
 }
 
@@ -533,8 +558,8 @@ function onKeydown(event: KeyboardEvent): void {
                 v-if="canExport"
                 type="button"
                 class="flex h-6 items-center gap-1 rounded px-2 hover:bg-hover disabled:opacity-40"
-                :disabled="!data || shownRows === 0"
-                title="Export the selected rows, or this page"
+                :disabled="!data"
+                title="Export the selected rows, this page or the whole table"
                 @click="exportRows"
             >
                 <Download class="size-3.5" /> Export

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Exceptions\Database\DatabaseDriverException;
+use App\Exceptions\Export\ExportRejectedException;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
@@ -68,6 +69,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 max(1, (int) config('database-connections.schema.requests_per_minute', 60)),
             )->by('db-schema:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // Background exports: each one may read whole tables.
+            RateLimiter::for('exports', fn (Request $request): Limit => Limit::perMinute(
+                max(1, (int) config('database-connections.exports.requests_per_minute', 20)),
+            )->by('exports:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Database-wide object searches: one request may read every schema's
             // catalogue (once per cache lifetime), so they get a tighter budget.
             RateLimiter::for('database-search', fn (Request $request): Limit => Limit::perMinute(
@@ -89,7 +95,8 @@ return Application::configure(basePath: dirname(__DIR__))
         // line/column offsets into it, and saved scripts must not change.
         // Table data (filters, search, edited cells) is kept as typed too: a cell set to
         // "" or " x" must not be stored as NULL or "x".
-        $isTableData = static fn (Request $request): bool => $request->is('api/connections/*/data/*');
+        // The same goes for an export's filter, row keys and options (a tab as delimiter).
+        $isTableData = static fn (Request $request): bool => $request->is('api/connections/*/data/*', 'api/connections/*/exports');
         $middleware->trimStrings(except: ['sql', $isTableData]);
         $middleware->convertEmptyStringsToNull(except: [$isTableData]);
 
@@ -103,7 +110,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // SQL error), already sanitized and written to the audit log. Reporting them would
         // flood laravel.log with stack traces. Unexpected failures are still logged by
         // DatabaseConnectionManager (sanitized) and every other exception is reported.
-        $exceptions->dontReport([DatabaseDriverException::class]);
+        $exceptions->dontReport([DatabaseDriverException::class, ExportRejectedException::class]);
 
         // Every API error has the shape {"error": {"code", "message"}} (validation
         // errors keep Laravel's {"message", "errors"} shape for field messages).
@@ -129,6 +136,10 @@ return Application::configure(basePath: dirname(__DIR__))
 
             return $apiError($exception->errorCode(), $exception->getMessage(), $status);
         });
+
+        $exceptions->render(fn (ExportRejectedException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError($e->errorCode, $e->getMessage(), $e->status)
+            : null);
 
         $exceptions->render(fn (AuthenticationException $e, Request $request): ?JsonResponse => $isApi($request)
             ? $apiError('unauthenticated', 'Your session has expired. Sign in again.', 401)

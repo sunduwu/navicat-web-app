@@ -33,4 +33,6 @@ enum DriverFeature: string
     /** Phase 6A: the table designer (create/alter tables) and table actions (SchemaEditorInterface). */
     case SchemaEditing = 'schema_editing';
     case ObjectEditing = 'object_editing';
+    /** Phase 7A: every row of a table or query for background exports (RowExportInterface). */
+    case DataExport = 'data_export';
 }

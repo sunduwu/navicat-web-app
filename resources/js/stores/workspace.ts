@@ -13,6 +13,7 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     data: 'Data',
     'new-table': 'New Table',
     'new-object': 'New Object',
+    exports: 'Exports',
 };
 
 /** Says why a tab should not be closed silently (its unsaved work), or null. */

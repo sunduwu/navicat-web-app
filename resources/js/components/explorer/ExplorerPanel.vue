@@ -42,6 +42,7 @@ import { explorerApi } from '@/services/explorer';
 import { objectApi } from '@/services/objects';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
+import { useExportsStore } from '@/stores/exports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import type { ConnectionProfile, DatabaseEngine } from '@/types';
@@ -60,6 +61,7 @@ import {
     groupNode,
     triggerNodes,
 } from '@/utils/explorerNodes';
+import { exportMenuEntries } from '@/utils/exportMenus';
 import { objectMenuEntries } from '@/utils/objectMenus';
 
 const props = defineProps<{
@@ -71,6 +73,7 @@ const page = usePage();
 const layout = useLayoutStore();
 const messages = useMessagesStore();
 const store = useConnectionsStore();
+const exports = useExportsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
 const { openStructure, openData, openObject, openNewTable, openDefinition, openNewObject } = useObjectTabs();
@@ -79,6 +82,7 @@ const { openQuery } = useQueryTabs();
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
 const canExecuteSql = computed(() => page.props.auth.permissions.includes('sql.execute'));
 const canModifySchema = computed(() => page.props.auth.permissions.includes('schema.modify'));
+const canExport = computed(() => page.props.auth.permissions.includes('data.export'));
 const schemaHint = computed(() => (canModifySchema.value ? undefined : 'Requires the “Modify schemas” permission'));
 
 /** The table rename / truncate / drop dialog, when open. */
@@ -188,6 +192,14 @@ function newTableItems(node: ExplorerNode): MenuEntry[] {
     ];
 }
 
+function exportItems(node: ExplorerNode): MenuEntry[] {
+    return exportMenuEntries(node, {
+        supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
+        canExport: canExport.value,
+        open: exports.openDialog,
+    });
+}
+
 /** "New Query" on a node: a query tab on its connection, in its database. */
 function newQueryItem(location: ExplorerLocation): MenuEntry {
     return {
@@ -202,7 +214,7 @@ function newQueryItem(location: ExplorerLocation): MenuEntry {
 
 const searchInput = ref<HTMLInputElement | null>(null);
 const selectedId = ref<string | null>(null);
-const selectedNode = ref<ExplorerNode | null>(null);
+const selectedNode = computed<ExplorerNode | null>({ get: () => layout.explorerSelection, set: (node) => (layout.explorerSelection = node) });
 const refreshing = ref(false);
 
 watch(
@@ -429,6 +441,7 @@ function nodeMenu(node: ExplorerNode): MenuEntry[] {
             { type: 'item', id: 'object-data', label: node.kind === 'view' ? 'Open View' : 'Open Table', icon: Table2, disabled: !location, action: () => location && openData(location) },
             { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, disabled: !location, action: () => location && openStructure(location) },
             ...(node.location ? [newQueryItem(node.location)] : []),
+            ...exportItems(node),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
             ...(node.kind === 'table' ? tableActionItems(node) : []),
             ...objectItems(node),
@@ -465,6 +478,7 @@ function nodeMenu(node: ExplorerNode): MenuEntry[] {
                   ...newTableItems(node),
               ]
             : []),
+        ...exportItems(node),
         ...(node.kind === 'object-group'
             ? []
             : [{ type: 'item', id: 'node-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) } as MenuEntry]),

@@ -38,6 +38,14 @@ return [
             'report' => false,
         ],
 
+        // Files of background exports: never served, only downloaded through the API.
+        'exports' => [
+            'driver' => 'local',
+            'root' => storage_path('app/exports'),
+            'throw' => true,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

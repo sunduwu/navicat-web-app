@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
 use App\Http\Controllers\Api\ExplorerController;
+use App\Http\Controllers\Api\ExportController;
 use App\Http\Controllers\Api\ObjectController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
@@ -12,6 +13,7 @@ use App\Http\Controllers\Api\SavedQueryController;
 use App\Http\Controllers\Api\SchemaController;
 use App\Http\Controllers\Api\TableDataController;
 use App\Models\ConnectionProfile;
+use App\Models\DataExport;
 use App\Models\QueryHistoryEntry;
 use App\Models\SavedQuery;
 use Illuminate\Support\Facades\Auth;
@@ -42,6 +44,11 @@ Route::bind('historyEntry', static fn (string $value): QueryHistoryEntry => Quer
 
 Route::bind('savedQuery', static fn (string $value): SavedQuery => SavedQuery::query()
     ->whereKey(ctype_digit($value) ? (int) $value : 0)
+    ->where('user_id', Auth::id())
+    ->firstOrFail());
+
+Route::bind('export', static fn (string $value): DataExport => DataExport::query()
+    ->whereKey($value)
     ->where('user_id', Auth::id())
     ->firstOrFail());
 
@@ -103,6 +110,9 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         });
         Route::post('schema/object/run', [ObjectController::class, 'run'])->middleware('throttle:database-query')->name('object.run');
 
+        // Background export of a table, chosen rows, several tables or a query result.
+        Route::post('exports', [ExportController::class, 'store'])->middleware('throttle:exports')->name('exports.store');
+
         // Database explorer (read-only metadata). Object names are query parameters.
         Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {
             Route::get('databases', [ExplorerController::class, 'databases'])->name('databases');
@@ -115,6 +125,14 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
             Route::get('search', [ExplorerController::class, 'search'])->middleware('throttle:database-search')->name('search');
             Route::post('refresh', [ExplorerController::class, 'refresh'])->name('refresh');
         });
+    });
+
+    // The user's own exports; files are only ever sent through "download".
+    Route::get('exports', [ExportController::class, 'index'])->name('exports.index');
+    Route::prefix('exports/{export}')->whereUuid('export')->group(function (): void {
+        Route::post('cancel', [ExportController::class, 'cancel'])->middleware('throttle:60,1')->name('exports.cancel');
+        Route::get('download', [ExportController::class, 'download'])->middleware('throttle:60,1')->name('exports.download');
+        Route::delete('/', [ExportController::class, 'destroy'])->middleware('throttle:60,1')->name('exports.destroy');
     });
 
     // The user's own SQL editor history and saved scripts.

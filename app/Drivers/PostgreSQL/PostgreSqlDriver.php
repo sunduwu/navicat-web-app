@@ -55,6 +55,7 @@ use PDOException;
 class PostgreSqlDriver extends AbstractPdoDriver
 {
     use PostgreSqlObjectEditing;
+    use PostgreSqlRowExport;
     use PostgreSqlSchemaEditing;
 
     private const CURSOR = 'dbstudio_cursor';
@@ -96,6 +97,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::RecordEditing,
             DriverFeature::SchemaEditing,
             DriverFeature::ObjectEditing,
+            DriverFeature::DataExport,
         ], 63);
     }
 

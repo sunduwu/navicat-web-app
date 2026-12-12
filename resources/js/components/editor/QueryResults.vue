@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { Ban, CircleCheck, CircleX, Download, FileJson, LoaderCircle, Lock, Undo2 } from 'lucide-vue-next';
+import { Ban, CircleCheck, CircleX, Download, FileDown, FileJson, LoaderCircle, Lock, Undo2 } from 'lucide-vue-next';
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
-import type { QueryRun, StatementResult } from '@/types/query';
+import { useExportsStore } from '@/stores/exports';
+import type { QueryRun, RunScript, StatementResult } from '@/types/query';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
+import { textInRange } from '@/utils/sqlRange';
 
 const ResultGrid = defineAsyncComponent(() => import('@/components/editor/ResultGrid.vue'));
 
@@ -15,6 +17,8 @@ const props = defineProps<{
     elapsedMs: number;
     /** Name used for exported files. */
     exportName: string;
+    /** What `run` was made from: the full result is exported by running the statement again. Not given for routines: they would have their effects twice. */
+    script?: RunScript | null;
 }>();
 
 const emit = defineEmits<{
@@ -23,6 +27,7 @@ const emit = defineEmits<{
 }>();
 
 const page = usePage();
+const exports = useExportsStore();
 const canExport = computed(() => page.props.auth.permissions.includes('data.export'));
 
 const resultSets = computed(() => props.run?.statements.filter((statement) => statement.hasResultSet) ?? []);
@@ -97,6 +102,21 @@ function exportAs(format: 'csv' | 'json'): void {
         downloadText(`${base}.json`, toJson(statement.columns, statement.rows), 'application/json');
     }
 }
+
+function exportFull(statement: StatementResult): void {
+    const { script, run } = props;
+
+    if (script) {
+        // statement.sql is only the start of a long statement.
+        exports.openDialog({
+            kind: 'query',
+            connectionId: script.connectionId,
+            database: run?.database ?? script.database,
+            sql: textInRange(script.sql, statement.range),
+            name: props.exportName,
+        });
+    }
+}
 </script>
 
 <template>
@@ -155,6 +175,16 @@ function exportAs(format: 'csv' | 'json'): void {
                             <FileJson class="size-3.5" /> JSON
                         </button>
                     </template>
+                    <button
+                        v-if="canExport && script"
+                        type="button"
+                        class="flex h-6 items-center gap-1 rounded px-1.5 hover:bg-hover hover:text-fg"
+                        title="Run the statement again on the server and export every row, also as SQL, Excel or XML"
+                        data-testid="export-full"
+                        @click="exportFull(current)"
+                    >
+                        <FileDown class="size-3.5" /> Full Result…
+                    </button>
                 </template>
                 <template v-else-if="run">Total {{ formatMs(run.totalTimeMs) }}</template>
             </div>
@@ -166,7 +196,7 @@ function exportAs(format: 'csv' | 'json'): void {
             role="status"
         >
             Showing the first {{ plural(current.rowCount, 'row') }}: the statement returned more than the row limit. Raise the
-            limit or add a WHERE/LIMIT clause to see others.
+            limit or add a WHERE/LIMIT clause to see others<template v-if="canExport && script">, or export the Full Result</template>.
         </div>
 
         <div class="min-h-0 flex-1">

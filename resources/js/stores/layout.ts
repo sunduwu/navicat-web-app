@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
-import { ref, watch } from 'vue';
-import type { ExplorerObjectType } from '@/types/explorer';
+import { ref, shallowRef, watch } from 'vue';
+import type { ExplorerNode, ExplorerObjectType } from '@/types/explorer';
 
 const STORAGE_KEY = 'dbstudio.layout';
 
@@ -34,6 +34,9 @@ export const useLayoutStore = defineStore('layout', () => {
     /** Set when a database's objects changed (table designer): the explorer reloads that branch. */
     const explorerReloadRequest = ref<{ connectionId: number; database: string; schema: string | null; group: ExplorerObjectType; nonce: number } | null>(null);
 
+    /** The node selected in the explorer (the Export Wizard exports it). */
+    const explorerSelection = shallowRef<ExplorerNode | null>(null);
+
     watch([explorerVisible, outputVisible], () => {
         localStorage.setItem(
             STORAGE_KEY,
@@ -64,6 +67,7 @@ export const useLayoutStore = defineStore('layout', () => {
         outputVisible,
         explorerSearchFocusRequest,
         explorerReloadRequest,
+        explorerSelection,
         requestExplorerReload,
         toggleExplorer,
         toggleOutput,

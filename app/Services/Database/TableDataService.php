@@ -83,6 +83,17 @@ final class TableDataService
     }
 
     /**
+     * The table's columns, row key and estimated size, for other features that read it.
+     *
+     * @throws DataRequestRejectedException when the table does not exist
+     * @throws DatabaseDriverException
+     */
+    public function describe(User $user, ConnectionProfile $profile, TableReference $table): TableShape
+    {
+        return $this->open($user, $profile, $table, false)[1];
+    }
+
+    /**
      * Exact number of rows matching the filter and search (may be slow on large tables,
      * so it is only read when the user asks).
      *

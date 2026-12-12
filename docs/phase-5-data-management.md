@@ -51,7 +51,7 @@ Rows where [all ▾] of these are true
   - On failure nothing is saved. The tab shows the database's message, and the row of the failing change is highlighted. The edits stay so they can be fixed.
 - **Copy and export.**
   - Copy Value (Ctrl+C), Copy Row(s) as TSV (Ctrl+Shift+C), with header, or as JSON.
-  - **Export** downloads the selected rows (or the page) as CSV or JSON. It needs the *Export data* permission and exports saved values, not pending edits.
+  - **Export** downloads the selected rows (or the page) as CSV or JSON. It needs the *Export data* permission and exports saved values, not pending edits. **All Rows…** and **More Formats…** export on the server; see [Phase 7A](phase-7a-export.md).
 - **Read-only cases.** The toolbar says why editing is limited:
   - **Views** are read-only.
   - **Tables without a usable key** allow inserts only (see Row keys).
@@ -192,6 +192,6 @@ For `query_failed`, `row_not_found` and `key_not_unique`, the error also carries
 - **Binary and generated columns** are shown but not edited here. Large values are shown truncated in the grid (the full value is copied).
 - **Views are read-only,** including updatable views.
 - **Tables without a primary key or a NOT NULL unique key** accept inserts only.
-- **Export covers the loaded page** (or the selected rows), with saved values. Whole-table and multi-table exports are Phase 7.
+- **CSV and JSON cover the loaded page** (or the selected rows), with saved values. Whole-table and multi-table exports run on the server; see [Phase 7A](phase-7a-export.md).
 - **Search casts every column to text,** so it cannot use indexes. On large tables, prefer filters on indexed columns.
 - **Row estimates** come from table statistics and can be far off. **Count** gives the exact number.

@@ -189,6 +189,7 @@ export function useRowChanges(source: { columns: () => DataColumn[]; rows: () =>
         version.value++;
     }
 
+    /** The saved key of a row; null when the table has none or it is binary. */
     function keyOf(index: number): Record<string, EditValue> | null {
         const columns = source.columns();
         const row = source.rows()[index];
@@ -275,6 +276,7 @@ export function useRowChanges(source: { columns: () => DataColumn[]; rows: () =>
     return {
         version,
         count,
+        keyOf,
         dirty,
         inserted,
         valueOf,

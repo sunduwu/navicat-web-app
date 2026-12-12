@@ -2,17 +2,24 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TableDataTab from '@/components/workspace/tabs/TableDataTab.vue';
-import type { RowChanges } from '@/composables/useRowChanges';
+import { useContextMenu } from '@/composables/useContextMenu';
+import type { RowChanges, RowRef } from '@/composables/useRowChanges';
 import { dataApi } from '@/services/data';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
+import { useExportsStore } from '@/stores/exports';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ConnectionProfile } from '@/types';
 import type { TablePage } from '@/types/data';
+import type { MenuActionItem } from '@/types/menu';
 import type { WorkspaceTab } from '@/types/workspace';
 
 vi.mock('@inertiajs/vue3', () => ({
     usePage: () => ({ props: { auth: { permissions: ['records.modify', 'data.export'] } } }),
+}));
+
+vi.mock('@/services/exports', () => ({
+    exportsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: ['zip'] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
 }));
 
 vi.mock('@/services/data', () => ({
@@ -20,7 +27,7 @@ vi.mock('@/services/data', () => ({
 }));
 
 // AG Grid is not under test here: the stub exposes what the tab passes to it.
-const gridApi = { selected: vi.fn(() => []), focusRow: vi.fn(), stopEditing: vi.fn(), autoSize: vi.fn() };
+const gridApi = { selected: vi.fn((): RowRef[] => []), focusRow: vi.fn(), stopEditing: vi.fn(), autoSize: vi.fn() };
 
 vi.mock('@/components/datagrid/TableDataGrid.vue', () => ({
     __esModule: true,
@@ -248,5 +255,73 @@ describe('TableDataTab', () => {
 
         workspace.confirmPendingClose();
         expect(workspace.tabs).toHaveLength(0);
+    });
+
+    describe('export', () => {
+        async function exportMenu(wrapper: Awaited<ReturnType<typeof mountActive>>): Promise<MenuActionItem[]> {
+            await button(wrapper, 'Export').trigger('click');
+
+            return useContextMenu().state.items.filter((entry): entry is MenuActionItem => entry.type === 'item');
+        }
+
+        const choose = (items: MenuActionItem[], label: string): void => items.find((entry) => entry.label === label)!.action!();
+
+        beforeEach(() => gridApi.selected.mockReturnValue([]));
+
+        it('keeps CSV and JSON of this page, and passes the view to the dialog', async () => {
+            api.rows.mockResolvedValue(page());
+            const wrapper = await mountActive();
+            await wrapper.find('[aria-label="Search all columns"]').setValue('app');
+            await wrapper.find('form[role="search"]').trigger('submit');
+            await flushPromises();
+            const items = await exportMenu(wrapper);
+
+            expect(items.map((entry) => entry.label)).toEqual(['CSV', 'JSON', 'All Rows…', 'More Formats…']);
+            choose(items, 'More Formats…');
+            expect(useExportsStore().dialog).toEqual({
+                kind: 'table',
+                connectionId: 7,
+                database: 'shop',
+                schema: null,
+                table: 'items',
+                isView: false,
+                columns: ['id', 'name'],
+                view: { sort: [], filter: null, search: 'app' },
+                selectedRows: 0,
+                selectedKeys: [],
+            });
+
+            choose(items, 'All Rows…');
+            expect(useExportsStore().dialog).toMatchObject({ scope: 'all' });
+        });
+
+        it('passes the saved keys of the selected rows, never pending edits', async () => {
+            api.rows.mockResolvedValue(page());
+            const wrapper = await mountActive();
+            gridChanges(wrapper).setCell({ kind: 'existing', index: 1 }, 0, '99');
+            const added = gridChanges(wrapper).addRow();
+            gridApi.selected.mockReturnValue([{ kind: 'existing', index: 1 }, added]);
+            choose(await exportMenu(wrapper), 'More Formats…');
+
+            expect(useExportsStore().dialog).toMatchObject({ selectedRows: 1, selectedKeys: [{ id: 2 }] });
+            expect(JSON.stringify(useExportsStore().dialog)).not.toContain('99');
+        });
+
+        it('says that selected rows cannot be identified without a key', async () => {
+            api.rows.mockResolvedValue(page({ key: null }));
+            const wrapper = await mountActive();
+            gridApi.selected.mockReturnValue([{ kind: 'existing', index: 0 }]);
+            choose(await exportMenu(wrapper), 'More Formats…');
+
+            expect(useExportsStore().dialog).toMatchObject({ selectedRows: 1, selectedKeys: null });
+        });
+
+        it('can export all rows when this page has none', async () => {
+            api.rows.mockResolvedValue(page({ rows: [] }));
+            const items = await exportMenu(await mountActive());
+
+            expect(items.find((entry) => entry.label === 'CSV')!.disabled).toBe(true);
+            expect(items.find((entry) => entry.label === 'All Rows…')!.disabled).toBeFalsy();
+        });
     });
 });

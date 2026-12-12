@@ -58,7 +58,7 @@ Query tabs with a Monaco SQL editor. A script runs statement by statement on the
   - **Saved**: the saved scripts, with a filter. Clicking a script opens it; the trash icon deletes it (after a confirmation).
 - **Export.** With `data.export`, the result header offers **CSV** and **JSON** of the rows shown. Export happens in the browser, from the rows already loaded.
   - The CSV is RFC 4180 with a UTF-8 BOM. Cells starting with `= + - @` are prefixed with `'` (spreadsheet formula injection).
-  - Full-table and background exports are Phase 7.
+  - **Full Result…** exports every row on the server, in more formats. See [Phase 7A](phase-7a-export.md).
 - **Drafts.** A tab's text is kept in `localStorage` (`dbstudio.query-draft.<user>.<tab>`, up to 256 KiB), so a reload restores it. Closing the tab deletes it. Results are never stored client-side.
 - **Row limit.** The toolbar picker sets the rows per result set (from `DB_CONNECTIONS_DEFAULT_MAX_ROWS` up to `DB_CONNECTIONS_HARD_MAX_ROWS`). The choice is remembered.
 - **Theme.** The editor and grid follow the app's light/dark theme.
@@ -195,7 +195,7 @@ The browser gets the row limits and script size from the shared Inertia prop `ed
 - **Developers can run DDL.** `schema.modify` is not enforced on SQL text; use database privileges.
 - **Autocomplete metadata.** On PostgreSQL, suggestions cover the current schema (`search_path`) unless a `schema.` prefix is typed. Suggestions are best-effort: the client analysis is not a full parser.
 - **Large chunks.** The Monaco (~4 MB, ~1 MB gzip) and AG Grid (~0.9 MB) chunks load only when a query tab opens. Monaco's TypeScript/CSS/HTML/JSON language services are not bundled (`resources/js/editor/monaco.ts`).
-- **Exports cover the loaded rows.** Exports contain only the rows that were loaded (up to the row limit). Unlimited and multi-table exports are Phase 7.
+- **CSV and JSON cover the loaded rows** (up to the row limit). **Full Result…** has no such limit; see [Phase 7A](phase-7a-export.md).
 - **Closing a tab discards its unsaved text.** There is no confirmation. The text of runs remains in the history.
 - **Drafts stay in this browser.** Unsaved editor text is kept in `localStorage` for the signed-in user until the tab is closed; on a shared computer, close query tabs (or save the scripts) before leaving.
 - **Password masking is best effort.** It covers the credential clauses above; a password written another way (for example inside a string built by a procedure) is stored as typed.

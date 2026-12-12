@@ -10,6 +10,7 @@ use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Editor\EditorLimits;
 use App\Data\Database\Records\DataLimits;
+use App\Data\Export\ExportLimits;
 use App\Enums\DatabaseType;
 use App\Services\Audit\AuditLogger;
 use App\Services\Database\ConnectionConfigFactory;
@@ -21,6 +22,7 @@ use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use App\Services\Database\MetadataCache;
 use App\Services\Database\QueryRunRegistry;
+use App\Services\Export\ExportWorkerMonitor;
 use App\Support\Database\ErrorMessageSanitizer;
 use App\Support\Network\DnsHostResolver;
 use App\Support\System\RuntimeExtensionInspector;
@@ -32,6 +34,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Log\LogManager;
 use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\Events\JobPopping;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Support\ServiceProvider;
 use Psr\Log\LoggerInterface;
@@ -135,6 +138,10 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             (array) $this->config($app)->get('database-connections.data', []),
         ));
 
+        $this->app->singleton(ExportLimits::class, fn (Application $app): ExportLimits => ExportLimits::fromConfig(
+            (array) $this->config($app)->get('database-connections.exports', []),
+        ));
+
         $this->app->singleton(QueryRunRegistry::class, fn (Application $app): QueryRunRegistry => new QueryRunRegistry(
             $app->make(CacheRepository::class),
         ));
@@ -156,6 +163,13 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         // End of an HTTP request, and end of every queue job (workers are long-lived).
         $this->app->terminating($release);
         $this->app->make(Dispatcher::class)->listen([JobProcessed::class, JobFailed::class], $release);
+
+        // An export worker shows that it is there each time it looks for a job.
+        $this->app->make(Dispatcher::class)->listen(JobPopping::class, function (JobPopping $event): void {
+            if ($event->connectionName === ExportWorkerMonitor::QUEUE_CONNECTION) {
+                $this->app->make(ExportWorkerMonitor::class)->beat();
+            }
+        });
 
         // Logging out ends every database session of the user.
         $this->app->make(Dispatcher::class)->listen(Logout::class, function (Logout $event): void {

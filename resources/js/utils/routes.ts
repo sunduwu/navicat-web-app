@@ -9,6 +9,9 @@ export const routes = {
     logout: () => '/logout',
     settingsPassword: () => '/settings/password',
 
+    /** A link the browser follows itself, so the file is never held in memory. */
+    exportDownload: (id: string) => `/api/exports/${encodeURIComponent(id)}/download`,
+
     /** Relative to the API client's base URL (/api). */
     api: {
         connections: () => '/connections',
@@ -36,5 +39,9 @@ export const routes = {
         objectAction: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/action`,
         objectMaintenance: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/maintenance`,
         objectRun: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/run`,
+        createExport: (id: number) => `/connections/${encodeURIComponent(String(id))}/exports`,
+        exports: () => '/exports',
+        export: (id: string) => `/exports/${encodeURIComponent(id)}`,
+        cancelExport: (id: string) => `/exports/${encodeURIComponent(id)}/cancel`,
     },
 } as const;

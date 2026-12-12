@@ -23,12 +23,16 @@ export function binaryHex(value: BinaryCell): string {
     return hex;
 }
 
-function formatBytes(size: number): string {
+export function formatBytes(size: number): string {
     if (size < 1024) {
         return `${size} B`;
     }
 
-    return size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
+    if (size < 1024 ** 2) {
+        return `${(size / 1024).toFixed(1)} KB`;
+    }
+
+    return size < 1024 ** 3 ? `${(size / 1024 ** 2).toFixed(1)} MB` : `${(size / 1024 ** 3).toFixed(2)} GB`;
 }
 
 /** Text shown in a grid cell. NULL is shown as the word NULL (styled apart by the grid). */

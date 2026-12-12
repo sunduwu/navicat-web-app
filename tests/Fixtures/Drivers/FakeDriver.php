@@ -7,10 +7,15 @@ namespace Tests\Fixtures\Drivers;
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
+use App\Contracts\Database\RowExportInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
+use App\Data\Database\Export\ExportColumn;
+use App\Data\Database\Export\ExportRowStream;
+use App\Data\Database\Export\RawBytes;
+use App\Data\Database\Export\TableStructure;
 use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\IndexInfo;
@@ -39,13 +44,14 @@ use App\Enums\TableAction;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Support\Sql\CreateStatementHead;
+use Closure;
 use Throwable;
 
 /**
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, SchemaEditorInterface
+abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, SchemaEditorInterface
 {
     /** @var list<TableInfo> What getTables() reports (any database and schema). */
     public static array $tables = [];
@@ -137,6 +143,17 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     /** @var list<string> */
     public static array $maintenanceMessages = ['done'];
 
+    /**
+     * Rows of streamTable() and streamQuery(), by table name or SQL: the rows (one "id"
+     * column), a Closure giving them, a whole stream, or what is thrown instead.
+     *
+     * @var array<string, list<list<mixed>>|Closure|ExportRowStream|Throwable>
+     */
+    public static array $exportStreams = [];
+
+    /** @var list<array{string, mixed}> Export calls, in order. */
+    public static array $exportLog = [];
+
     private bool $connected = false;
 
     public static function reset(): void
@@ -170,6 +187,8 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         self::$parameters = [];
         self::$runResult = null;
         self::$maintenanceMessages = ['done'];
+        self::$exportStreams = [];
+        self::$exportLog = [];
     }
 
     public static function objectKey(ObjectReference $object): string
@@ -179,7 +198,7 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing, DriverFeature::DataExport]);
     }
 
     public function connect(ConnectionConfig $config): void
@@ -510,6 +529,62 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     public function objectEditorInfo(): array
     {
         return ['kinds' => ['view', 'procedure', 'function', 'trigger'], 'rename' => ['view'], 'triggerToggle' => false, 'maintenance' => ['analyze'], 'definerClause' => false];
+    }
+
+    public function beginExport(int $timeoutSeconds): void
+    {
+        $this->ensureConnected();
+        self::$exportLog[] = ['begin', $timeoutSeconds];
+    }
+
+    public function endExport(): void
+    {
+        self::$exportLog[] = ['end', null];
+    }
+
+    public function streamTable(TableReference $table, TableDataRequest $request, array $keys = []): ExportRowStream
+    {
+        self::$exportLog[] = ['table', [$table, $request, $keys]];
+
+        return $this->exportStream($table->name);
+    }
+
+    public function streamQuery(string $sql): ExportRowStream
+    {
+        self::$exportLog[] = ['query', $sql];
+
+        return $this->exportStream($sql);
+    }
+
+    public function exportLiteral(bool|int|float|string|RawBytes|null $value, ExportColumn $column): string
+    {
+        return is_string($value) ? "'".$value."'" : (string) json_encode($value);
+    }
+
+    public function tableStructure(TableReference $table): TableStructure
+    {
+        return new TableStructure($this->quoteIdentifier($table->name), ['id'], create: ['CREATE TABLE '.$table->name], omitted: ['A trigger is missing.']);
+    }
+
+    public function exportScriptFrame(bool $forQuery = false): array
+    {
+        return ['header' => ['SET header'], 'footer' => ['SET footer']];
+    }
+
+    private function exportStream(string $name): ExportRowStream
+    {
+        $this->ensureConnected();
+        $stream = self::$exportStreams[$name] ?? [];
+
+        if ($stream instanceof Throwable) {
+            throw $stream;
+        }
+
+        if ($stream instanceof ExportRowStream) {
+            return $stream;
+        }
+
+        return new ExportRowStream([new ExportColumn('id', numeric: true)], $stream instanceof Closure ? $stream() : $stream);
     }
 
     public function quoteIdentifier(string $identifier): string

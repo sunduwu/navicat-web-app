@@ -6,8 +6,11 @@ namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Export\RawBytes;
 use App\Data\Database\Query\QueryOptions;
+use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Schema\TableDefinition;
+use App\Data\Export\SqlExportOptions;
 use App\Drivers\SQLite\SqliteDriver;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
@@ -25,6 +28,8 @@ use PDO;
 class SqliteDriverTest extends DriverIntegrationTestCase
 {
     use ObjectEditingIntegration;
+    use RowExportIntegration;
+    use SqlExportIntegration;
 
     private ?string $path = null;
 
@@ -101,6 +106,7 @@ class SqliteDriverTest extends DriverIntegrationTestCase
         if ($this->path !== null && is_file($this->path) && str_starts_with(basename($this->path), 'dbstudio_it_')) {
             gc_collect_cycles(); // release PDO handles before unlinking on Windows
             @unlink($this->path);
+            @unlink($this->path.'.copy');
         }
     }
 
@@ -312,5 +318,80 @@ class SqliteDriverTest extends DriverIntegrationTestCase
 
         $this->assertTrue($result->succeeded, (string) $result->message);
         $this->assertSame($before, $this->objectEditor()->readObjectDefinition($trigger));
+    }
+
+    public function test_export_tells_blobs_from_text_by_value(): void
+    {
+        $this->driver->executeQuery('CREATE TABLE dbs_any (a, b BLOB)');
+        $this->driver->executeQuery("INSERT INTO dbs_any VALUES (X'616263', 'text'), ('abc', 1.5)");
+        $exporter = $this->exporter();
+        $exporter->beginExport(30);
+
+        $this->assertEquals([[new RawBytes('abc'), 'text'], ['abc', 1.5]], $this->rowsOf($exporter->streamTable($this->table('dbs_any'), new TableDataRequest)));
+        $exporter->endExport();
+    }
+
+    public function test_query_export_cannot_reach_other_files(): void
+    {
+        $this->assertExportRefused("ATTACH DATABASE ':memory:' AS other");
+    }
+
+    public function test_sql_export_of_a_full_text_table_can_be_restored(): void
+    {
+        $this->driver->executeQuery('CREATE VIRTUAL TABLE dbs_docs USING fts5(title, body)');
+        $this->driver->executeQuery("INSERT INTO dbs_docs (title, body) VALUES ('One', 'the quick fox'), ('Two', 'a lazy dog')");
+
+        [$sql, $omitted] = $this->sqlExport(['dbs_docs', 'dbs_docs_config', 'dbs_docs_data', 'dbs_customers'], new SqlExportOptions(dropTables: true));
+
+        $this->assertSame([
+            '"dbs_docs_config" belongs to a virtual table, which creates and fills it: it is not in the file.',
+            '"dbs_docs_data" belongs to a virtual table, which creates and fills it: it is not in the file.',
+        ], $omitted);
+        $target = $this->emptyDatabase();
+        $this->runScript($target, $sql);
+        $this->runScript($target, $sql);
+        $this->assertSame('One', $target->executeQuery("SELECT title FROM dbs_docs WHERE dbs_docs MATCH 'quick'")->rows[0][0] ?? null);
+        $target->disconnect();
+    }
+
+    protected function restoreDatabaseName(): string
+    {
+        return 'main';
+    }
+
+    protected function emptyDatabase(): DatabaseDriverInterface
+    {
+        $path = $this->path().'.copy';
+        @unlink($path);
+        touch($path);
+        $driver = $this->makeDriver();
+        $driver->connect($this->config(['filePath' => $path]));
+
+        return $driver;
+    }
+
+    protected function createTypesTable(): void
+    {
+        $this->driver->executeQuery("CREATE TABLE dbs_types (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT DEFAULT 'it''s', big NUMERIC, price NUMERIC, ratio REAL,
+            body TEXT, raw BLOB, anything, \"Odd \"\"name\"\"\" TEXT,
+            doubled NUMERIC GENERATED ALWAYS AS (price * 2) STORED,
+            CHECK (price > -2), UNIQUE (label, big) -- the end
+        )");
+        $this->driver->executeQuery('CREATE INDEX dbs_types_lower ON dbs_types (lower(label) DESC) WHERE price > 0');
+        $this->driver->executeQuery(
+            "INSERT INTO dbs_types (id, label, big, price, ratio, body, raw, anything) VALUES
+             (-9223372036854775808, '', 9223372036854775807, 0.1, 9e999, ?, X'00FF27', X'616263'),
+             (1, NULL, '9007199254740993', -1, 1.0, '', 'text in a blob column', CAST(X'610062' AS TEXT)),
+             (2, 'x', -9e999, 2, 5e-324, NULL, NULL, 1.0),
+             (7, 'gone', 1, 1, 1, '', '', 1)",
+            ["quote ' double \" back\\slash \\n \r\n\ttab ; -- /* 😀 日本"],
+        );
+        $this->driver->executeQuery('DELETE FROM dbs_types WHERE id = 7');
+    }
+
+    protected function createTrigger(): void
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_touch AFTER UPDATE OF name ON dbs_customers BEGIN UPDATE dbs_customers SET note = 'touched' WHERE id = NEW.id; END");
     }
 }

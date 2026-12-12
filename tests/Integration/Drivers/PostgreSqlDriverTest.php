@@ -6,12 +6,18 @@ namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Metadata\RoutineInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Objects\ObjectReference;
+use App\Data\Database\Objects\ObjectSavePlan;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Schema\TableDefinition;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
+use App\Enums\DatabaseObjectType;
+use App\Enums\ObjectAction;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
+use App\Exceptions\Database\SchemaChangeRejectedException;
 use PDO;
 
 /**
@@ -20,6 +26,9 @@ use PDO;
  */
 class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
 {
+    use ObjectEditingIntegration;
+    use RoutineRunIntegration;
+
     private ?string $database = null;
 
     protected function makeDriver(): DatabaseDriverInterface
@@ -265,5 +274,267 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
         $this->assertSame('preserved', $id->default->kind->value);
         $this->assertSame('expression', $this->definition('dbs_customers')->column('created_at')?->default->kind->value);
         $this->assertSame('dbs_orders_pkey', $orders->primaryKeyName);
+    }
+
+    private function routine(DatabaseObjectType $kind, string $name): ObjectReference
+    {
+        $matches = array_values(array_filter(
+            $this->driver->getRoutines($this->fixtureDatabase(), 'public'),
+            static fn (RoutineInfo $routine): bool => $routine->name === $name && $routine->kind === $kind,
+        ));
+        $this->assertCount(1, $matches, $name);
+
+        return $this->objectRef($kind, $name, lookupName: $matches[0]->specificName);
+    }
+
+    protected function objectFixtures(): array
+    {
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_fn(a integer) RETURNS integer LANGUAGE sql AS $$ SELECT a + 1 $$');
+        $this->driver->executeQuery('CREATE PROCEDURE public.dbs_proc(a integer) LANGUAGE plpgsql AS $$ BEGIN PERFORM a; END $$');
+        $this->driver->executeQuery("CREATE FUNCTION public.dbs_trg_fn() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN NEW.note := 'from trigger'; RETURN NEW; END \$\$");
+        $this->driver->executeQuery('CREATE TRIGGER dbs_trg BEFORE INSERT ON public.dbs_customers FOR EACH ROW EXECUTE FUNCTION public.dbs_trg_fn()');
+        $this->driver->executeQuery('CREATE MATERIALIZED VIEW public.dbs_mv AS SELECT id, name FROM dbs_customers');
+
+        return [
+            $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers'),
+            $this->objectRef(DatabaseObjectType::MaterializedView, 'dbs_mv'),
+            $this->routine(DatabaseObjectType::Function, 'dbs_fn'),
+            $this->routine(DatabaseObjectType::Procedure, 'dbs_proc'),
+            $this->routine(DatabaseObjectType::Function, 'dbs_trg_fn'),
+            $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers'),
+        ];
+    }
+
+    protected function routineFixtures(): array
+    {
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_add(a integer, b integer) RETURNS integer LANGUAGE sql AS $$ SELECT a + b $$');
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_echo(s text) RETURNS text LANGUAGE sql AS $$ SELECT s $$');
+        $this->driver->executeQuery("CREATE PROCEDURE public.dbs_report(IN p_min integer, OUT p_count integer, INOUT p_tag varchar(20))
+            LANGUAGE plpgsql AS \$\$ BEGIN SELECT count(*) INTO p_count FROM dbs_customers WHERE id >= p_min; p_tag := p_tag || '!'; END \$\$");
+
+        return [
+            'add' => $this->routine(DatabaseObjectType::Function, 'dbs_add'),
+            'echo' => $this->routine(DatabaseObjectType::Function, 'dbs_echo'),
+            'report' => $this->routine(DatabaseObjectType::Procedure, 'dbs_report'),
+        ];
+    }
+
+    private function insertedNote(): ?string
+    {
+        $this->driver->executeQuery("INSERT INTO dbs_customers (name, email) VALUES ('Trig', 'trig@example.test')");
+        $note = $this->driver->executeQuery("SELECT note FROM dbs_customers WHERE email = 'trig@example.test'")->rows[0][0] ?? null;
+
+        return is_string($note) ? $note : null;
+    }
+
+    public function test_trigger_function_in_use_is_replaced_in_place(): void
+    {
+        $this->objectFixtures();
+        $function = $this->routine(DatabaseObjectType::Function, 'dbs_trg_fn');
+        $definition = (string) $this->objectEditor()->readObjectDefinition($function);
+
+        [$plan, $target, $options] = $this->planObject($function, str_replace("'from trigger'", "'changed'", $definition));
+        $this->assertSame('replace', $plan->path);
+        $result = $this->objectEditor()->applyObjectPlan($plan, $target, $options);
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+        $this->assertNotNull($this->objectEditor()->readObjectDefinition($this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers')));
+        $this->assertSame('changed', $this->insertedNote());
+    }
+
+    public function test_changed_arguments_replace_the_old_overload(): void
+    {
+        $this->objectFixtures();
+
+        $result = $this->saveObject(
+            $this->routine(DatabaseObjectType::Function, 'dbs_fn'),
+            'CREATE OR REPLACE FUNCTION public.dbs_fn(a integer, b integer) RETURNS integer LANGUAGE sql AS $$ SELECT a + b $$',
+        );
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery("SELECT COUNT(*) FROM pg_proc WHERE proname = 'dbs_fn'")));
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT public.dbs_fn(1, 2)')));
+    }
+
+    public function test_view_used_by_another_view_without_or_replace_fails_cleanly(): void
+    {
+        $this->driver->executeQuery('CREATE VIEW public.dbs_v2 AS SELECT * FROM dbs_big_customers');
+        $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');
+        $before = $this->objectEditor()->readObjectDefinition($view);
+
+        $result = $this->saveObject($view, 'CREATE VIEW public.dbs_big_customers AS SELECT id, name FROM dbs_customers WHERE id > 2');
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame(0, $result->failedIndex);
+        $this->assertSame([], $result->applied);
+        $this->assertSame($before, $this->objectEditor()->readObjectDefinition($view));
+    }
+
+    public function test_enable_disable_trigger_and_refresh_matview(): void
+    {
+        $this->objectFixtures();
+        $editor = $this->objectEditor();
+        $options = new QueryOptions(timeoutSeconds: 30);
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers');
+        $enabled = function (): string {
+            $value = $this->driver->executeQuery("SELECT tgenabled FROM pg_trigger WHERE tgname = 'dbs_trg'")->rows[0][0] ?? '';
+
+            return is_string($value) ? $value : '';
+        };
+
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($editor->planObjectAction($trigger, ObjectAction::Disable, null), $options)->succeeded);
+        $this->assertSame('D', $enabled());
+        $this->assertTrue($this->schemaEditor()->applySchemaPlan($editor->planObjectAction($trigger, ObjectAction::Enable, null), $options)->succeeded);
+        $this->assertSame('O', $enabled());
+
+        $this->driver->executeQuery("INSERT INTO dbs_customers (name, email) VALUES ('Mv', 'mv@example.test')");
+        $this->assertSame(3, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM public.dbs_mv')));
+        $refresh = $this->schemaEditor()->applySchemaPlan($editor->planObjectAction($this->objectRef(DatabaseObjectType::MaterializedView, 'dbs_mv'), ObjectAction::Refresh, null), $options);
+        $this->assertTrue($refresh->succeeded, (string) $refresh->message);
+        $this->assertSame(4, $this->firstInt($this->driver->executeQuery('SELECT COUNT(*) FROM public.dbs_mv')));
+    }
+
+    public function test_saving_a_disabled_trigger_keeps_it_disabled(): void
+    {
+        $this->objectFixtures();
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers');
+
+        foreach (['DISABLE' => 'D', 'ENABLE ALWAYS' => 'A', 'ENABLE REPLICA' => 'R'] as $state => $flag) {
+            $this->driver->executeQuery("ALTER TABLE public.dbs_customers {$state} TRIGGER dbs_trg");
+            $definition = (string) $this->objectEditor()->readObjectDefinition($trigger);
+
+            $result = $this->saveObject($trigger, $definition);
+
+            $this->assertTrue($result->succeeded, (string) $result->message);
+            $this->assertSame($flag, $this->driver->executeQuery("SELECT tgenabled FROM pg_trigger WHERE tgname = 'dbs_trg'")->rows[0][0] ?? null, $state);
+        }
+    }
+
+    public function test_new_or_replace_trigger_does_not_overwrite_an_existing_one(): void
+    {
+        $this->objectFixtures();
+
+        try {
+            $this->planObject(null, 'CREATE OR REPLACE TRIGGER dbs_trg AFTER DELETE ON public.dbs_customers FOR EACH ROW EXECUTE FUNCTION public.dbs_trg_fn()');
+            $this->fail('Expected object_exists.');
+        } catch (SchemaChangeRejectedException $exception) {
+            $this->assertSame('object_exists', $exception->errorCode());
+        }
+    }
+
+    public function test_changed_arguments_do_not_overwrite_another_overload(): void
+    {
+        $this->objectFixtures();
+        $function = $this->routine(DatabaseObjectType::Function, 'dbs_fn');
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_fn(a text) RETURNS integer LANGUAGE sql AS $$ SELECT 99 $$');
+
+        $result = $this->saveObject($function, 'CREATE OR REPLACE FUNCTION public.dbs_fn(a text) RETURNS integer LANGUAGE sql AS $$ SELECT 5 $$');
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame('object_exists', $result->errorCode);
+        $this->assertSame([], $result->applied);
+        $this->assertSame(99, $this->firstInt($this->driver->executeQuery("SELECT public.dbs_fn('x'::text)")));
+        $this->assertSame(2, $this->firstInt($this->driver->executeQuery('SELECT public.dbs_fn(1)')));
+    }
+
+    public function test_bodies_with_placeholder_characters_round_trip(): void
+    {
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_odd_a() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$');
+        $function = $this->routine(DatabaseObjectType::Function, 'dbs_odd_a');
+        $sql = "CREATE OR REPLACE FUNCTION public.dbs_odd_a() RETURNS integer LANGUAGE plpgsql AS \$\$ DECLARE a int[] := '{4,5,6}'; lo int := 2; hi int := 3; -- don't?\nBEGIN IF '{\"k\":1}'::jsonb ? 'k' THEN RETURN (SELECT sum(x) FROM unnest(a[lo:hi]) x); END IF; RETURN 0; END \$\$";
+
+        $result = $this->saveObject($function, $sql);
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+        $this->assertStringContainsString('a[lo:hi]', (string) $this->objectEditor()->readObjectDefinition($function));
+        $this->assertSame(11, $this->firstInt($this->driver->executeQuery('SELECT public.dbs_odd_a()')));
+
+        $view = $this->saveObject(null, "CREATE VIEW public.dbs_odd_v AS SELECT '{\"k\":1}'::jsonb ? 'k' AS has");
+        $this->assertTrue($view->succeeded, (string) $view->message);
+    }
+
+    public function test_query_bodies_with_placeholder_characters_are_stored_as_written(): void
+    {
+        $body = " DECLARE a int[] := '{4,5,6}'; lo int := 2; hi int := 3; -- don't? ??\nBEGIN IF '{\"k\":1}'::jsonb ? 'k' AND 'a\\b' <> '' THEN RETURN (SELECT sum(x) FROM unnest(a[lo:hi]) x); END IF; RETURN 0; END ";
+
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_odd_q() RETURNS integer LANGUAGE plpgsql AS $$'.$body.'$$');
+
+        $this->assertSame($body, $this->driver->executeQuery("SELECT prosrc FROM pg_proc WHERE proname = 'dbs_odd_q'")->rows[0][0] ?? null);
+        $this->assertSame(11, $this->firstInt($this->driver->executeQuery('SELECT public.dbs_odd_q()')));
+    }
+
+    public function test_question_mark_operators_and_slices_run_as_written(): void
+    {
+        $sql = "SELECT '{\"k\":1}'::jsonb ? 'k', '{\"k\":1}'::jsonb ?? 'k', (ARRAY[4,5,6])[2:3]::text, (SELECT (ARRAY[4,5,6])[lo:hi]::text FROM (VALUES (1, 2)) v(lo, hi)), \$\$it's ? :x\$\$, 'C:\\'";
+        $expected = [[true, true, '{5,6}', '{4,5}', "it's ? :x", 'C:\\']];
+
+        $this->assertSame($expected, $this->driver->executeQuery($sql)->rows);
+        $this->assertSame($expected, $this->driver->executeQuery($sql, [], new QueryOptions(readOnly: true))->rows);
+
+        // Not a cursor: rows come from the statement itself.
+        $this->driver->executeQuery('CREATE TABLE public.dbs_odd_t (has boolean)');
+        $this->assertSame([[true]], $this->driver->executeQuery("INSERT INTO public.dbs_odd_t VALUES ('{\"k\":1}'::jsonb ? 'k') RETURNING has")->rows);
+
+        $this->driver->executeQuery('BEGIN');
+        $this->assertSame($expected, $this->driver->executeQuery($sql)->rows);
+        $this->driver->executeQuery('COMMIT');
+    }
+
+    public function test_placeholder_characters_do_not_let_a_second_statement_through(): void
+    {
+        foreach ([false, true] as $readOnly) {
+            try {
+                $this->driver->executeQuery("SELECT '{}'::jsonb ? 'k'; COMMIT; DROP TABLE public.dbs_customers CASCADE", [], new QueryOptions(readOnly: $readOnly));
+                $this->fail('Expected the statement to be refused.');
+            } catch (QueryExecutionException) {
+                $this->assertSame(1, $this->firstInt($this->driver->executeQuery("SELECT COUNT(*) FROM pg_class WHERE relname = 'dbs_customers'")));
+            }
+        }
+    }
+
+    public function test_placeholder_path_still_runs_one_statement_only(): void
+    {
+        $target = $this->objectRef(DatabaseObjectType::View, 'dbs_odd_v');
+        $plan = new ObjectSavePlan(["CREATE VIEW public.dbs_odd_v AS SELECT '{}'::jsonb ? 'k' AS has; DROP TABLE public.dbs_customers CASCADE"], [], true, 'create');
+
+        $result = $this->objectEditor()->applyObjectPlan($plan, $target, new QueryOptions(timeoutSeconds: 30));
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame(1, $this->firstInt($this->driver->executeQuery("SELECT COUNT(*) FROM pg_class WHERE relname = 'dbs_customers'")));
+        $this->assertFalse($this->objectEditor()->objectExists($target));
+    }
+
+    public function test_view_with_triggers_is_not_dropped_by_a_save(): void
+    {
+        $this->objectFixtures();
+        $this->driver->executeQuery('CREATE TRIGGER dbs_vtrg INSTEAD OF INSERT ON public.dbs_big_customers FOR EACH ROW EXECUTE FUNCTION public.dbs_trg_fn()');
+        $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');
+        $definition = (string) $this->objectEditor()->readObjectDefinition($view);
+
+        try {
+            $this->planObject($view, str_replace('CREATE OR REPLACE', 'CREATE', $definition));
+            $this->fail('Expected unsupported_change.');
+        } catch (SchemaChangeRejectedException $exception) {
+            $this->assertSame('unsupported_change', $exception->errorCode());
+        }
+
+        $this->assertTrue($this->saveObject($view, $definition)->succeeded);
+        $this->assertTrue($this->objectEditor()->objectExists($this->objectRef(DatabaseObjectType::Trigger, 'dbs_vtrg', 'dbs_big_customers')));
+    }
+
+    public function test_result_names_the_saved_overload(): void
+    {
+        $this->objectFixtures();
+        $function = $this->routine(DatabaseObjectType::Function, 'dbs_fn');
+        $this->driver->executeQuery('CREATE FUNCTION public.dbs_fn(a text) RETURNS integer LANGUAGE sql AS $$ SELECT 99 $$');
+
+        $same = $this->saveObject($function, 'CREATE OR REPLACE FUNCTION public.dbs_fn(a integer) RETURNS integer LANGUAGE sql AS $$ SELECT a + 5 $$');
+        $this->assertSame($function->lookupName, $same->routineId);
+
+        $recreated = $this->saveObject($function, 'CREATE FUNCTION public.dbs_fn(a integer) RETURNS integer LANGUAGE sql AS $$ SELECT a + 6 $$');
+        $this->assertTrue($recreated->succeeded, (string) $recreated->message);
+        $this->assertNotNull($recreated->routineId);
+        $this->assertNotSame($function->lookupName, $recreated->routineId);
+        $this->assertNotNull($this->objectEditor()->readObjectDefinition($this->objectRef(DatabaseObjectType::Function, 'dbs_fn', lookupName: $recreated->routineId)));
     }
 }

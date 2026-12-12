@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\Integration\Drivers;
 
+use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Objects\ObjectReference;
+use App\Data\Database\Objects\ObjectSavePlan;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Records\RowChange;
+use App\Drivers\MySQL\MySqlObjectPlanner;
+use App\Enums\DatabaseObjectType;
 use App\Exceptions\Database\QueryExecutionException;
+use App\Support\Sql\CreateStatementParser;
 use PDO;
 
 /**
@@ -17,6 +23,9 @@ use PDO;
  */
 abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTestCase
 {
+    use ObjectEditingIntegration;
+    use RoutineRunIntegration;
+
     private ?string $database = null;
 
     protected function requiredExtension(): string
@@ -209,5 +218,175 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
         $this->assertSame(strtolower((string) $changed->onUpdate), strtolower((string) $touched->onUpdate));
         $this->assertSame($changed->default->toArray(), $touched->default->toArray());
         $this->assertSame('stamped rows', $after->options->comment);
+    }
+
+    protected function objectFixtures(): array
+    {
+        $this->driver->executeQuery("CREATE PROCEDURE dbs_proc(IN p_id INT)\nBEGIN\n  SELECT name FROM dbs_customers WHERE id = p_id;\nEND");
+        $this->driver->executeQuery('CREATE FUNCTION dbs_fn(a INT) RETURNS INT DETERMINISTIC RETURN a + 1');
+        $this->driver->executeQuery("CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 'from trigger'");
+
+        return [
+            $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers'),
+            $this->objectRef(DatabaseObjectType::Procedure, 'dbs_proc', lookupName: 'dbs_proc'),
+            $this->objectRef(DatabaseObjectType::Function, 'dbs_fn', lookupName: 'dbs_fn'),
+            $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers'),
+        ];
+    }
+
+    protected function routineFixtures(): array
+    {
+        $this->driver->executeQuery('CREATE FUNCTION dbs_add(a INT, b INT) RETURNS INT DETERMINISTIC RETURN a + b');
+        $this->driver->executeQuery('CREATE FUNCTION dbs_echo(s VARCHAR(200)) RETURNS VARCHAR(200) DETERMINISTIC RETURN s');
+        $this->driver->executeQuery("CREATE PROCEDURE dbs_report(IN p_min INT, OUT p_count INT, INOUT p_tag VARCHAR(20))
+            BEGIN
+              SELECT id, name FROM dbs_customers WHERE id >= p_min ORDER BY id;
+              SELECT COUNT(*) AS total FROM dbs_customers;
+              SELECT COUNT(*) INTO p_count FROM dbs_customers WHERE id >= p_min;
+              SET p_tag = CONCAT(p_tag, '!');
+            END");
+
+        return [
+            'add' => $this->objectRef(DatabaseObjectType::Function, 'dbs_add', lookupName: 'dbs_add'),
+            'echo' => $this->objectRef(DatabaseObjectType::Function, 'dbs_echo', lookupName: 'dbs_echo'),
+            'report' => $this->objectRef(DatabaseObjectType::Procedure, 'dbs_report', lookupName: 'dbs_report'),
+        ];
+    }
+
+    private function insertedNote(): ?string
+    {
+        $this->driver->executeQuery("INSERT INTO dbs_customers (name, email) VALUES ('Trig', 'trig@example.test')");
+        $note = $this->driver->executeQuery("SELECT note FROM dbs_customers WHERE email = 'trig@example.test'")->rows[0][0] ?? null;
+
+        return is_string($note) ? $note : null;
+    }
+
+    public function test_failed_trigger_save_restores_the_original(): void
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 'from trigger'");
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers');
+
+        // No temporary copy for triggers: the DROP runs, then the engine refuses the body.
+        $result = $this->saveObject($trigger, 'CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.nope = 1');
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame(1, $result->failedIndex);
+        $this->assertTrue($result->restored);
+        $this->assertNotNull($this->objectEditor()->readObjectDefinition($trigger));
+        $this->assertSame('from trigger', $this->insertedNote());
+    }
+
+    public function test_view_with_bad_select_fails_before_the_drop(): void
+    {
+        $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');
+        $before = $this->objectEditor()->readObjectDefinition($view);
+
+        $result = $this->saveObject($view, 'CREATE VIEW dbs_big_customers AS SELECT nope FROM dbs_customers');
+
+        $this->assertFalse($result->succeeded);
+        $this->assertSame(0, $result->failedIndex);
+        $this->assertSame([], $result->applied);
+        $this->assertNull($result->restored);
+        $this->assertSame($before, $this->objectEditor()->readObjectDefinition($view));
+        $this->assertSame(0, $this->firstInt($this->driver->executeQuery(
+            "SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE '\\_\\_dbstudio\\_tmp\\_%'",
+            [$this->fixtureDatabase()],
+        )));
+    }
+
+    public function test_trigger_with_another_definer_is_allowed_for_a_privileged_account(): void
+    {
+        $currentUser = $this->driver->executeQuery('SELECT CURRENT_USER()')->rows[0][0] ?? '';
+        $grants = array_map(static fn (array $row): string => is_string($row[0]) ? $row[0] : '', $this->driver->executeQuery('SHOW GRANTS')->rows);
+
+        if (! MySqlObjectPlanner::definerAllowed('`dbs_nobody`@`localhost`', is_string($currentUser) ? $currentUser : '', $grants)) {
+            $this->markTestSkipped('The test account cannot name another definer.');
+        }
+
+        $result = $this->saveObject(null, 'CREATE DEFINER=`dbs_nobody`@`localhost` TRIGGER dbs_trg2 BEFORE UPDATE ON dbs_customers FOR EACH ROW SET NEW.note = NEW.note');
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+    }
+
+    public function test_unqualified_statement_runs_in_the_object_database(): void
+    {
+        $driver = $this->makeDriver();
+        $driver->connect($this->serverConfig(null));
+
+        try {
+            $this->assertInstanceOf(ObjectEditorInterface::class, $driver);
+            $driver->executeQuery('USE information_schema');
+            $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');
+            $head = CreateStatementParser::for($driver->type())->parse('CREATE VIEW dbs_big_customers AS SELECT id FROM dbs_customers');
+            $target = new ObjectReference($this->fixtureDatabase(), null, $head->kind, $head->name);
+            $plan = $driver->planObjectSave($view, $driver->readObjectDefinition($view), $target, $head);
+
+            $result = $driver->applyObjectPlan($plan, $target, new QueryOptions(timeoutSeconds: 30));
+
+            $this->assertTrue($result->succeeded, (string) $result->message);
+            $this->assertSame('information_schema', $driver->executeQuery('SELECT DATABASE()')->rows[0][0] ?? null);
+            $this->assertSame(1, $this->firstInt($this->driver->executeQuery(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'dbs_big_customers'",
+                [$this->fixtureDatabase()],
+            )));
+        } finally {
+            $driver->disconnect();
+        }
+    }
+
+    public function test_objects_keep_the_sql_mode_they_were_created_with(): void
+    {
+        $this->driver->executeQuery("SET SESSION sql_mode = 'PIPES_AS_CONCAT'");
+        $this->driver->executeQuery("CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 'from ' || 'trigger'");
+        $this->driver->executeQuery("CREATE FUNCTION dbs_join() RETURNS VARCHAR(20) DETERMINISTIC RETURN 'a' || 'b'");
+        $this->driver->executeQuery("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers');
+        $function = $this->objectRef(DatabaseObjectType::Function, 'dbs_join', lookupName: 'dbs_join');
+
+        $this->assertTrue($this->saveObject($trigger, (string) $this->objectEditor()->readObjectDefinition($trigger))->succeeded);
+        $this->assertTrue($this->saveObject($function, (string) $this->objectEditor()->readObjectDefinition($function))->succeeded);
+        // Also when the save fails and the original is restored.
+        $this->assertTrue($this->saveObject($trigger, 'CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.nope = 1')->restored);
+
+        $this->assertSame('STRICT_TRANS_TABLES', $this->driver->executeQuery('SELECT @@SESSION.sql_mode')->rows[0][0] ?? null);
+        $this->assertSame('from trigger', $this->insertedNote());
+        $this->assertSame('ab', $this->driver->executeQuery('SELECT dbs_join()')->rows[0][0] ?? null);
+    }
+
+    public function test_connection_lost_after_the_drop_restores_the_original(): void
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 'from trigger'");
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers');
+        [$plan, $target, $options] = $this->planObject($trigger, 'CREATE TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = NEW.note');
+        $this->assertSame(0, $plan->dropIndex);
+        $killed = new ObjectSavePlan([$plan->statements[0], 'KILL CONNECTION_ID()', $plan->statements[1]], $plan->warnings, false, $plan->path, $plan->restore, 0);
+
+        $result = $this->objectEditor()->applyObjectPlan($killed, $target, $options);
+
+        $this->assertFalse($result->succeeded);
+        $this->assertTrue($result->restored, (string) $result->message);
+        $this->assertSame('from trigger', $this->insertedNote());
+    }
+
+    public function test_object_whose_definer_cannot_be_restored_is_not_dropped(): void
+    {
+        $head = CreateStatementParser::for($this->driver->type())->parse('CREATE DEFINER=CURRENT_USER TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 1');
+        $original = 'CREATE DEFINER=`admin`@`%` TRIGGER dbs_trg BEFORE INSERT ON dbs_customers FOR EACH ROW SET NEW.note = 2';
+
+        $this->assertNull(MySqlObjectPlanner::unrestorableDefiner($original, $this->driver->type(), static fn (?string $definer): bool => true));
+        $this->assertSame('`admin`@`%`', MySqlObjectPlanner::unrestorableDefiner($original, $this->driver->type(), static fn (?string $definer): bool => $definer === null || $definer === $head->definer));
+    }
+
+    public function test_comments_with_placeholder_characters_round_trip(): void
+    {
+        $this->driver->executeQuery("CREATE PROCEDURE dbs_odd()\nBEGIN\n  -- what? :name\n  # don't ask? :x\n  /* a ? b :c */\n  SELECT 'q?' AS a;\nEND");
+        $procedure = $this->objectRef(DatabaseObjectType::Procedure, 'dbs_odd', lookupName: 'dbs_odd');
+        $before = $this->objectEditor()->readObjectDefinition($procedure);
+        $this->assertStringContainsString("# don't ask? :x", (string) $before);
+
+        $result = $this->saveObject($procedure, (string) $before);
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+        $this->assertSame($before, $this->objectEditor()->readObjectDefinition($procedure));
     }
 }

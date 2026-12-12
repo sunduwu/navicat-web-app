@@ -30,5 +30,11 @@ export const routes = {
         schemaPreview: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/preview`,
         schemaApply: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/apply`,
         schemaAction: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/table/action`,
+        object: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object`,
+        objectPreview: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/preview`,
+        objectApply: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/apply`,
+        objectAction: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/action`,
+        objectMaintenance: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/maintenance`,
+        objectRun: (id: number) => `/connections/${encodeURIComponent(String(id))}/schema/object/run`,
     },
 } as const;

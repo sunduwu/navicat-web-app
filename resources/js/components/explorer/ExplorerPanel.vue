@@ -28,6 +28,8 @@ import { computed, nextTick, ref, toRef, watch } from 'vue';
 import ConfirmDeleteConnectionDialog from '@/components/dialogs/ConfirmDeleteConnectionDialog.vue';
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue';
 import TableActionDialog from '@/components/dialogs/TableActionDialog.vue';
+import MaintenanceDialog from '@/components/objects/MaintenanceDialog.vue';
+import ObjectActionDialog from '@/components/objects/ObjectActionDialog.vue';
 import EngineStatusList from '@/components/explorer/EngineStatusList.vue';
 import ExplorerSearchResults from '@/components/explorer/ExplorerSearchResults.vue';
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue';
@@ -37,6 +39,7 @@ import { useExplorerTree } from '@/composables/useExplorerTree';
 import { useObjectTabs } from '@/composables/useObjectTabs';
 import { useQueryTabs } from '@/composables/useQueryTabs';
 import { explorerApi } from '@/services/explorer';
+import { objectApi } from '@/services/objects';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
@@ -44,6 +47,7 @@ import { useMessagesStore } from '@/stores/messages';
 import type { ConnectionProfile, DatabaseEngine } from '@/types';
 import type { ExplorerLocation, ExplorerNode, SearchHit } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
+import type { MaintenanceAction, ObjectAction, ObjectEditorInfo, ObjectLocation } from '@/types/objects';
 import type { TableActionKind } from '@/types/schema';
 import {
     connectionNodeId,
@@ -53,9 +57,10 @@ import {
     objectNodes,
     routineNodes,
     schemaNodes,
-    tableGroupNode,
+    groupNode,
     triggerNodes,
 } from '@/utils/explorerNodes';
+import { objectMenuEntries } from '@/utils/objectMenus';
 
 const props = defineProps<{
     connections: ConnectionProfile[];
@@ -68,7 +73,7 @@ const messages = useMessagesStore();
 const store = useConnectionsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
-const { openStructure, openData, openObject, openNewTable } = useObjectTabs();
+const { openStructure, openData, openObject, openNewTable, openDefinition, openNewObject } = useObjectTabs();
 const { openQuery } = useQueryTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
@@ -80,6 +85,68 @@ const schemaHint = computed(() => (canModifySchema.value ? undefined : 'Requires
 const tableAction = ref<{ action: TableActionKind; engine: string; location: { connectionId: number; database: string; schema: string | null; table: string } } | null>(
     null,
 );
+
+/** Object rename / drop / enable / disable / refresh, and table maintenance dialogs, when open. */
+const objectAction = ref<{ action: ObjectAction; location: ObjectLocation } | null>(null);
+const maintenanceAction = ref<{ action: MaintenanceAction; location: { connectionId: number; database: string; schema: string | null; table: string } } | null>(null);
+
+/**
+ * Each connection's object editor info (what it can create, rename, toggle, maintain),
+ * fetched the first time a node's menu needs it ('failed': not offered until the
+ * connection changes state). Cleared when connections change state.
+ */
+const editorInfos = ref(new Map<number, ObjectEditorInfo | 'loading' | 'failed'>());
+/** The node whose context menu is open, to fill in object entries once the info arrives. */
+let menuNode: ExplorerNode | null = null;
+
+watch(
+    () => props.connections.map((profile) => `${profile.id}:${profile.state.status}`).join(),
+    () => (editorInfos.value = new Map()),
+);
+
+function editorInfo(node: ExplorerNode): ObjectEditorInfo | 'loading' | null {
+    const location = node.location;
+    const profile = ownerOf(node);
+
+    if (!location?.database || !profile || profile.state.status !== 'connected') {
+        return null;
+    }
+
+    const cached = editorInfos.value.get(profile.id);
+
+    if (cached !== undefined) {
+        return cached === 'failed' ? null : cached;
+    }
+
+    editorInfos.value.set(profile.id, 'loading');
+    objectApi
+        .definition({ connectionId: profile.id, database: location.database, schema: location.schema ?? null, kind: 'view', name: null, table: null, lookupName: null })
+        .then((read) => editorInfos.value.set(profile.id, read.info))
+        .catch(() => editorInfos.value.set(profile.id, 'failed'))
+        .finally(() => {
+            if (contextMenu.state.open && menuNode === node) {
+                contextMenu.state.items = nodeMenu(node);
+            }
+        });
+
+    return 'loading';
+}
+
+function objectItems(node: ExplorerNode): MenuEntry[] {
+    const profile = ownerOf(node);
+    const entries = objectMenuEntries(node, {
+        info: editorInfo(node),
+        supportsSchemas: profile?.supportsSchemas ?? false,
+        canModify: canModifySchema.value,
+        canExecute: canExecuteSql.value,
+        newObject: openNewObject,
+        openEditor: (target) => target.location && openDefinition(target.location),
+        objectAction: (action, location) => (objectAction.value = { action, location }),
+        maintenance: (action, location) => (maintenanceAction.value = { action, location }),
+    });
+
+    return entries.length > 0 ? [{ type: 'separator' }, ...entries] : [];
+}
 
 function tableActionItems(node: ExplorerNode): MenuEntry[] {
     const location = node.location;
@@ -271,13 +338,13 @@ async function refreshNode(node: ExplorerNode): Promise<void> {
     await tree.refresh(node);
 }
 
-// A table was created, renamed or dropped (designer, table actions): reload that
-// database's (or schema's) table list, with the server's metadata cache cleared.
+// An object was created, renamed or dropped (designer, object editor, actions): reload
+// that database's (or schema's) list of its kind, with the server's metadata cache cleared.
 watch(
     () => layout.explorerReloadRequest,
     (request) => {
         if (request) {
-            void refreshNode(tableGroupNode(request.connectionId, request.database, request.schema));
+            void refreshNode(groupNode(request.connectionId, request.database, request.schema, request.group));
         }
     },
 );
@@ -344,31 +411,34 @@ function rootNode(profile: ConnectionProfile): ExplorerNode {
 }
 
 function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
+    menuNode = node;
+    contextMenu.show(event, nodeMenu(node));
+}
+
+function nodeMenu(node: ExplorerNode): MenuEntry[] {
     const profile = profileOf(node);
 
     if (profile) {
-        contextMenu.show(event, connectionMenu(profile));
-        return;
+        return connectionMenu(profile);
     }
 
     if (node.kind === 'table' || node.kind === 'view') {
         const location = node.location;
 
-        contextMenu.show(event, [
+        return [
             { type: 'item', id: 'object-data', label: node.kind === 'view' ? 'Open View' : 'Open Table', icon: Table2, disabled: !location, action: () => location && openData(location) },
             { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, disabled: !location, action: () => location && openStructure(location) },
             ...(node.location ? [newQueryItem(node.location)] : []),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
             ...(node.kind === 'table' ? tableActionItems(node) : []),
-        ]);
-
-        return;
+            ...objectItems(node),
+        ];
     }
 
     if (node.kind === 'procedure' || node.kind === 'function' || node.kind === 'trigger') {
         const location = node.location;
 
-        contextMenu.show(event, [
+        return [
             { type: 'item', id: 'object-definition', label: 'Open Definition', icon: FileCode2, action: () => onOpen(node) },
             ...(node.kind === 'trigger' && location?.table
                 ? [
@@ -382,12 +452,11 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
                   ]
                 : []),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
-        ]);
-
-        return;
+            ...objectItems(node),
+        ];
     }
 
-    contextMenu.show(event, [
+    return [
         { type: 'item', id: 'node-refresh', label: 'Refresh', icon: RefreshCw, action: () => void refreshNode(node) },
         ...(node.kind === 'database' || node.kind === 'schema'
             ? [
@@ -399,7 +468,8 @@ function onTreeContextMenu(event: MouseEvent, node: ExplorerNode): void {
         ...(node.kind === 'object-group'
             ? []
             : [{ type: 'item', id: 'node-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) } as MenuEntry]),
-    ]);
+        ...objectItems(node),
+    ];
 }
 
 function onBackgroundContextMenu(event: MouseEvent): void {
@@ -688,5 +758,7 @@ function openHit(hit: SearchHit): void {
             :location="tableAction.location"
             @close="tableAction = null"
         />
+        <ObjectActionDialog v-if="objectAction" :action="objectAction.action" :location="objectAction.location" @close="objectAction = null" />
+        <MaintenanceDialog v-if="maintenanceAction" :action="maintenanceAction.action" :location="maintenanceAction.location" @close="maintenanceAction = null" />
     </aside>
 </template>

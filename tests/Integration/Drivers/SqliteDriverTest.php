@@ -9,6 +9,7 @@ use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Schema\TableDefinition;
 use App\Drivers\SQLite\SqliteDriver;
+use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\QueryExecutionException;
@@ -23,6 +24,8 @@ use PDO;
  */
 class SqliteDriverTest extends DriverIntegrationTestCase
 {
+    use ObjectEditingIntegration;
+
     private ?string $path = null;
 
     protected function makeDriver(): DatabaseDriverInterface
@@ -285,5 +288,29 @@ class SqliteDriverTest extends DriverIntegrationTestCase
             $this->assertSame('rebuild_refused', $exception->errorCode());
             $this->assertStringContainsString('dbs_orders', $exception->getMessage());
         }
+    }
+
+    protected function objectFixtures(): array
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_trg AFTER INSERT ON dbs_customers BEGIN UPDATE dbs_customers SET note = 'from trigger' WHERE id = NEW.id; END");
+
+        return [
+            $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers'),
+            $this->objectRef(DatabaseObjectType::Trigger, 'dbs_trg', 'dbs_customers'),
+        ];
+    }
+
+    public function test_saving_a_view_keeps_its_triggers(): void
+    {
+        $this->driver->executeQuery("CREATE TRIGGER dbs_vtrg INSTEAD OF INSERT ON dbs_big_customers BEGIN UPDATE dbs_customers SET note = 'via view'; END");
+        $trigger = $this->objectRef(DatabaseObjectType::Trigger, 'dbs_vtrg', 'dbs_big_customers');
+        $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');
+        $before = $this->objectEditor()->readObjectDefinition($trigger);
+        $this->assertNotNull($before);
+
+        $result = $this->saveObject($view, 'CREATE VIEW dbs_big_customers AS SELECT id, name FROM dbs_customers');
+
+        $this->assertTrue($result->succeeded, (string) $result->message);
+        $this->assertSame($before, $this->objectEditor()->readObjectDefinition($trigger));
     }
 }

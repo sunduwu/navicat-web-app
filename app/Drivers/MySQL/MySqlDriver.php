@@ -48,6 +48,7 @@ use Throwable;
  */
 class MySqlDriver extends AbstractPdoDriver
 {
+    use MySqlObjectEditing;
     use MySqlSchemaEditing;
 
     /** System schemas hidden by default in the explorer. */
@@ -80,6 +81,7 @@ class MySqlDriver extends AbstractPdoDriver
             DriverFeature::Events,
             DriverFeature::RecordEditing,
             DriverFeature::SchemaEditing,
+            DriverFeature::ObjectEditing,
         ];
 
         if ($this->isMariaDb && $this->serverVersionAtLeast('10.3.0')) {

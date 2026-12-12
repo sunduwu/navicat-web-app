@@ -102,19 +102,24 @@ export function groupNodes(parent: ExplorerNode, profile: Pick<ConnectionProfile
 }
 
 /**
- * The "Tables" group node of a database (or of a schema), as the tree builds it: used to
- * reload the table list after a table is created, renamed or dropped elsewhere.
+ * An object group node of a database (or of a schema), as the tree builds it: used to
+ * reload a list after an object is created, renamed or dropped elsewhere.
  */
-export function tableGroupNode(connectionId: number, database: string, schema: string | null): ExplorerNode {
+export function groupNode(connectionId: number, database: string, schema: string | null, group: ExplorerObjectType): ExplorerNode {
     const parentId = `${connectionNodeId(connectionId)}/${part('db', database)}${schema === null ? '' : `/${part('sch', schema)}`}`;
 
     return {
-        id: `${parentId}/g:table`,
-        label: GROUP_LABELS.table,
+        id: `${parentId}/g:${group}`,
+        label: GROUP_LABELS[group],
         kind: 'object-group',
         expandable: true,
-        location: schema === null ? { connectionId, database, group: 'table' } : { connectionId, database, schema, group: 'table' },
+        location: schema === null ? { connectionId, database, group } : { connectionId, database, schema, group },
     };
+}
+
+/** The "Tables" group node of a database (or of a schema). */
+export function tableGroupNode(connectionId: number, database: string, schema: string | null): ExplorerNode {
+    return groupNode(connectionId, database, schema, 'table');
 }
 
 /** Compact, explicitly approximate row count (statistics, not COUNT(*)). */
@@ -230,6 +235,7 @@ export function triggerNodes(group: ExplorerNode, triggers: TriggerMeta[]): Expl
             schema: location.schema ?? null,
             object: trigger.name,
             objectKind: 'trigger',
+            ...(trigger.enabled === null ? {} : { enabled: trigger.enabled }),
             table: trigger.table,
         },
     }));

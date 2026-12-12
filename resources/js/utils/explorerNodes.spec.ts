@@ -4,6 +4,7 @@ import type { ObjectMeta, RoutineMeta } from '@/types/explorer';
 import {
     databaseNodes,
     formatRowEstimate,
+    groupNode,
     groupNodes,
     groupSource,
     objectGroups,
@@ -36,6 +37,19 @@ describe('explorerNodes', () => {
 
         expect(tableGroupNode(4, 'a/b', 'sales x')).toEqual(group);
         expect(tableGroupNode(3, 'shop', null)).toEqual(mysqlGroup);
+    });
+
+    it('groupNode matches the tree ids of every object group', () => {
+        const [db] = databaseNodes(pgsql, [{ name: 'a/b', isSystem: false, charset: null, collation: null, sizeBytes: null }]);
+        const [schema] = schemaNodes(db!, [{ name: 'sales x', isSystem: false, owner: null }]);
+        const groups = groupNodes(schema!, pgsql);
+
+        for (const kind of ['view', 'materialized_view', 'procedure', 'function', 'trigger'] as const) {
+            expect(groupNode(4, 'a/b', 'sales x', kind)).toEqual(groups.find((group) => group.location?.group === kind));
+        }
+
+        const mysqlGroups = groupNodes(databaseNodes(mysql, [{ name: 'shop', isSystem: false, charset: null, collation: null, sizeBytes: null }])[0]!, mysql);
+        expect(groupNode(3, 'shop', null, 'trigger')).toEqual(mysqlGroups.find((group) => group.location?.group === 'trigger'));
     });
 
     it('builds collision-free ids for names with separators', () => {
@@ -132,5 +146,8 @@ describe('explorerNodes', () => {
         expect(first).toMatchObject({ kind: 'trigger', detail: 'orders', muted: false, location: { objectKind: 'trigger', table: 'orders' } });
         expect(first!.title).toContain('AFTER INSERT OR UPDATE ON orders');
         expect(second).toMatchObject({ muted: true, detail: 'customers · disabled' });
+        // The explorer offers Enable or Disable from the location.
+        expect(first!.location).toMatchObject({ enabled: true });
+        expect(second!.location).toMatchObject({ enabled: false });
     });
 });

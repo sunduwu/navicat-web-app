@@ -1,20 +1,40 @@
 <script setup lang="ts">
 import { LoaderCircle, TriangleAlert } from 'lucide-vue-next';
 import { computed, nextTick, onMounted, ref } from 'vue';
-import type { SchemaPlan } from '@/types/schema';
+import type { SchemaWarning } from '@/types/schema';
+
+/**
+ * What the dialog shows: a table designer plan (SchemaPlan), an object editor save plan
+ * (ObjectPlan: with the statements that run only if needed) or an action's plan.
+ */
+export interface ReviewPlan {
+    statements: string[];
+    warnings: SchemaWarning[];
+    atomic: boolean;
+    destructive: boolean;
+    rebuild?: boolean;
+    empty?: boolean;
+    /** Run only if a statement after the drop fails, to put the original back. */
+    restore?: string[];
+    /** Run only if the save created a new overload instead of replacing the old one. */
+    dropOldOverload?: string | null;
+}
 
 /**
  * Shows the DDL a change will run, with its warnings. In "apply" mode the user confirms
  * it; a destructive warning must be acknowledged first.
  */
-const props = defineProps<{ plan: SchemaPlan; mode: 'preview' | 'apply'; applying?: boolean; title?: string }>();
+const props = defineProps<{ plan: ReviewPlan; mode: 'preview' | 'apply'; applying?: boolean; title?: string }>();
 
 const emit = defineEmits<{ close: []; confirm: [] }>();
 
 const acknowledged = ref(false);
 const closeButton = ref<HTMLButtonElement | null>(null);
 const canApply = computed(() => !props.applying && (!props.plan.destructive || acknowledged.value));
-const sql = computed(() => props.plan.statements.map((statement) => (statement.trimEnd().endsWith(';') ? statement : `${statement};`)).join('\n\n'));
+const terminated = (statements: string[]): string =>
+    statements.map((statement) => (statement.trimEnd().endsWith(';') ? statement : `${statement};`)).join('\n\n');
+const sql = computed(() => terminated(props.plan.statements));
+const restore = computed(() => props.plan.restore ?? []);
 
 onMounted(async () => {
     await nextTick();
@@ -48,7 +68,14 @@ function confirm(): void {
             </div>
 
             <div class="min-h-0 flex-1 overflow-auto">
-                <div v-if="!plan.atomic" class="flex gap-2 border-b border-line bg-warning/10 px-4 py-2 text-[12px]" role="note">
+                <div v-if="!plan.atomic && restore.length > 0" class="flex gap-2 border-b border-line bg-warning/10 px-4 py-2 text-[12px]" role="note">
+                    <TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" />
+                    <p>
+                        These {{ plan.statements.length }} statements run one after another and cannot be rolled back. If one fails after the original is
+                        dropped, the original is created again (shown below).
+                    </p>
+                </div>
+                <div v-else-if="!plan.atomic" class="flex gap-2 border-b border-line bg-warning/10 px-4 py-2 text-[12px]" role="note">
                     <TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" />
                     <p>
                         These {{ plan.statements.length }} statements run one after another and cannot be rolled back: if one fails, the ones before it stay
@@ -66,6 +93,14 @@ function confirm(): void {
                     </li>
                 </ul>
                 <pre class="bg-surface px-4 py-3 font-mono text-[12px] whitespace-pre-wrap" data-testid="review-statements">{{ sql }}</pre>
+                <div v-if="plan.dropOldOverload" class="border-t border-line px-4 py-2" data-testid="review-overload">
+                    <p class="text-[12px] text-fg-muted">Only if the save created a new overload instead of replacing the old one, the old one is dropped:</p>
+                    <pre class="mt-1 font-mono text-[12px] whitespace-pre-wrap">{{ terminated([plan.dropOldOverload]) }}</pre>
+                </div>
+                <div v-if="restore.length > 0" class="border-t border-line px-4 py-2" data-testid="review-restore">
+                    <p class="text-[12px] text-fg-muted">Only if a statement fails after the drop, the original is created again:</p>
+                    <pre class="mt-1 font-mono text-[12px] whitespace-pre-wrap">{{ terminated(restore) }}</pre>
+                </div>
             </div>
 
             <div class="flex items-center justify-end gap-2 border-t border-line px-4 py-3 text-[12.5px]">

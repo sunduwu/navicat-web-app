@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
+import type { ExplorerObjectType } from '@/types/explorer';
 
 const STORAGE_KEY = 'dbstudio.layout';
 
@@ -31,7 +32,7 @@ export const useLayoutStore = defineStore('layout', () => {
     /** Incremented to request focus on the explorer search box. */
     const explorerSearchFocusRequest = ref(0);
     /** Set when a database's objects changed (table designer): the explorer reloads that branch. */
-    const explorerReloadRequest = ref<{ connectionId: number; database: string; schema: string | null; nonce: number } | null>(null);
+    const explorerReloadRequest = ref<{ connectionId: number; database: string; schema: string | null; group: ExplorerObjectType; nonce: number } | null>(null);
 
     watch([explorerVisible, outputVisible], () => {
         localStorage.setItem(
@@ -53,8 +54,9 @@ export const useLayoutStore = defineStore('layout', () => {
         explorerSearchFocusRequest.value++;
     }
 
-    function requestExplorerReload(connectionId: number, database: string, schema: string | null): void {
-        explorerReloadRequest.value = { connectionId, database, schema, nonce: (explorerReloadRequest.value?.nonce ?? 0) + 1 };
+    /** Reload one object list (default: the tables) of a database or schema in the explorer. */
+    function requestExplorerReload(connectionId: number, database: string, schema: string | null, group: ExplorerObjectType = 'table'): void {
+        explorerReloadRequest.value = { connectionId, database, schema, group, nonce: (explorerReloadRequest.value?.nonce ?? 0) + 1 };
     }
 
     return {

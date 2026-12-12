@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+    formatterLanguage,
+    keywordsFor,
+    languageFor,
     completionContext,
     errorLineInStatement,
     maskLiterals,
@@ -88,5 +91,17 @@ describe('quoteIdentifier', () => {
         expect(quoteIdentifier('order items', 'mysql')).toBe('`order items`');
         expect(quoteIdentifier('Users', 'postgresql')).toBe('"Users"');
         expect(quoteIdentifier('order', 'sqlite')).toBe('"order"');
+    });
+});
+
+describe('engine mapping', () => {
+    // Connection profiles carry DatabaseType values: PostgreSQL is "pgsql", SQL Server "sqlsrv".
+    it('maps the connection types the server sends', () => {
+        expect(languageFor('pgsql')).toBe('pgsql');
+        expect(formatterLanguage('pgsql')).toBe('postgresql');
+        expect(formatterLanguage('sqlsrv')).toBe('transactsql');
+        expect(keywordsFor('pgsql')).toContain('RETURNING');
+        expect(quoteIdentifier('Users', 'pgsql')).toBe('"Users"');
+        expect(quoteIdentifier('order items', 'sqlsrv')).toBe('[order items]');
     });
 });

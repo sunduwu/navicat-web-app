@@ -60,6 +60,8 @@ return [
         'max_columns' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_COLUMNS', 1000),
         'max_indexes' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_INDEXES', 256),
         'max_foreign_keys' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_FOREIGN_KEYS', 256),
+        // Object editor: the longest CREATE statement accepted for a view, routine or trigger.
+        'max_statement_bytes' => (int) env('DB_CONNECTIONS_SCHEMA_MAX_STATEMENT_BYTES', 262144),
         'requests_per_minute' => (int) env('DB_CONNECTIONS_SCHEMA_REQUESTS', 60),
     ],
 

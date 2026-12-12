@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
 use App\Http\Controllers\Api\ExplorerController;
+use App\Http\Controllers\Api\ObjectController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
 use App\Http\Controllers\Api\SavedQueryController;
@@ -89,6 +90,18 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
             Route::post('apply', [SchemaController::class, 'apply'])->name('apply');
             Route::post('action', [SchemaController::class, 'action'])->name('action');
         });
+
+        // Object editor: views, materialized views, procedures, functions and triggers as
+        // their CREATE statement; object actions; table maintenance. Changes need
+        // schema.modify; running a routine needs sql.execute.
+        Route::prefix('schema/object')->middleware('throttle:database-schema')->name('object.')->group(function (): void {
+            Route::get('/', [ObjectController::class, 'show'])->name('show');
+            Route::post('preview', [ObjectController::class, 'preview'])->name('preview');
+            Route::post('apply', [ObjectController::class, 'apply'])->name('apply');
+            Route::post('action', [ObjectController::class, 'action'])->name('action');
+            Route::post('maintenance', [ObjectController::class, 'maintenance'])->name('maintenance');
+        });
+        Route::post('schema/object/run', [ObjectController::class, 'run'])->middleware('throttle:database-query')->name('object.run');
 
         // Database explorer (read-only metadata). Object names are query parameters.
         Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {

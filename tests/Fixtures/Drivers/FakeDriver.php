@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Fixtures\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
@@ -15,6 +16,11 @@ use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Objects\ObjectApplyResult;
+use App\Data\Database\Objects\ObjectReference;
+use App\Data\Database\Objects\ObjectSavePlan;
+use App\Data\Database\Objects\RoutineParameter;
+use App\Data\Database\Objects\RoutineRunResult;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
@@ -27,15 +33,19 @@ use App\Data\Database\Schema\SchemaWarning;
 use App\Data\Database\Schema\TableDefinition;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
+use App\Enums\MaintenanceAction;
+use App\Enums\ObjectAction;
 use App\Enums\TableAction;
+use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
+use App\Support\Sql\CreateStatementHead;
 use Throwable;
 
 /**
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterface, SchemaEditorInterface
+abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, SchemaEditorInterface
 {
     /** @var list<TableInfo> What getTables() reports (any database and schema). */
     public static array $tables = [];
@@ -105,6 +115,28 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
      */
     public static ?array $definitionsAfterApply = null;
 
+    /**
+     * Object definitions by "kind:name" (Phase 6B).
+     *
+     * @var array<string, string>
+     */
+    public static array $objects = [];
+
+    /** @var list<array{string, mixed}> Object editor calls, in order. */
+    public static array $objectCalls = [];
+
+    public static ?ObjectApplyResult $objectApplyResult = null;
+
+    public static ?DatabaseDriverException $objectApplyException = null;
+
+    /** @var list<RoutineParameter> */
+    public static array $parameters = [];
+
+    public static ?RoutineRunResult $runResult = null;
+
+    /** @var list<string> */
+    public static array $maintenanceMessages = ['done'];
+
     private bool $connected = false;
 
     public static function reset(): void
@@ -131,11 +163,23 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
         self::$appliedPlans = [];
         self::$referencing = [];
         self::$definitionsAfterApply = null;
+        self::$objects = [];
+        self::$objectCalls = [];
+        self::$objectApplyResult = null;
+        self::$objectApplyException = null;
+        self::$parameters = [];
+        self::$runResult = null;
+        self::$maintenanceMessages = ['done'];
+    }
+
+    public static function objectKey(ObjectReference $object): string
+    {
+        return $object->kind->value.':'.$object->name;
     }
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing]);
     }
 
     public function connect(ConnectionConfig $config): void
@@ -381,6 +425,91 @@ abstract class FakeDriver implements DatabaseDriverInterface, RecordEditorInterf
             'supportsAutoIncrement' => true,
             'tableOptions' => ['comment'],
         ];
+    }
+
+    public function readObjectDefinition(ObjectReference $object): ?string
+    {
+        $this->ensureConnected();
+        self::$objectCalls[] = ['read', $object];
+
+        return self::$objects[self::objectKey($object)] ?? null;
+    }
+
+    public function objectExists(ObjectReference $object): bool
+    {
+        $this->ensureConnected();
+
+        return isset(self::$objects[self::objectKey($object)]);
+    }
+
+    public function planObjectSave(?ObjectReference $existing, ?string $currentDefinition, ObjectReference $target, CreateStatementHead $head): ObjectSavePlan
+    {
+        $this->ensureConnected();
+        self::$objectCalls[] = ['plan', $head->statement];
+        $statements = $existing === null || $existing->name !== $target->name ? [$head->statement] : ['DROP '.$existing->name, $head->statement];
+
+        return new ObjectSavePlan($statements, [], true, $existing === null ? 'create' : ($existing->name !== $target->name ? 'copy' : 'drop_create'));
+    }
+
+    public function applyObjectPlan(ObjectSavePlan $plan, ObjectReference $target, QueryOptions $options): ObjectApplyResult
+    {
+        $this->ensureConnected();
+        self::$objectCalls[] = ['apply', $plan];
+
+        if (self::$objectApplyException !== null) {
+            throw self::$objectApplyException;
+        }
+
+        $result = self::$objectApplyResult ?? new ObjectApplyResult(true, $plan->statements, timeMs: 1.0);
+
+        if ($result->succeeded) {
+            self::$objects[self::objectKey($target)] = (string) ($plan->statements[count($plan->statements) - 1] ?? '');
+        }
+
+        return $result;
+    }
+
+    public function planObjectAction(ObjectReference $object, ObjectAction $action, ?string $newName): SchemaChangePlan
+    {
+        $this->ensureConnected();
+        $warnings = $action === ObjectAction::Drop ? [new SchemaWarning('drop_object', 'The object will be dropped.', true)] : [];
+
+        return new SchemaChangePlan([strtoupper($action->value).' '.$object->name.($newName !== null ? ' TO '.$newName : '')], $warnings, true);
+    }
+
+    public function planMaintenance(TableReference $table, MaintenanceAction $action): SchemaChangePlan
+    {
+        $this->ensureConnected();
+
+        return new SchemaChangePlan([strtoupper($action->value).' '.$table->name], [], false);
+    }
+
+    public function runMaintenance(SchemaChangePlan $plan, QueryOptions $options): array
+    {
+        $this->ensureConnected();
+        self::$objectCalls[] = ['maintenance', $plan];
+
+        return self::$maintenanceMessages;
+    }
+
+    public function routineParameters(ObjectReference $routine): array
+    {
+        $this->ensureConnected();
+
+        return self::$parameters;
+    }
+
+    public function runRoutine(ObjectReference $routine, array $arguments, QueryOptions $options, int $maxResultSets, int $maxRows): RoutineRunResult
+    {
+        $this->ensureConnected();
+        self::$objectCalls[] = ['run', $arguments];
+
+        return self::$runResult ?? new RoutineRunResult([], [], 1.0, 'CALL '.$routine->name.'('.implode(', ', array_fill(0, count($arguments), '?')).')');
+    }
+
+    public function objectEditorInfo(): array
+    {
+        return ['kinds' => ['view', 'procedure', 'function', 'trigger'], 'rename' => ['view'], 'triggerToggle' => false, 'maintenance' => ['analyze'], 'definerClause' => false];
     }
 
     public function quoteIdentifier(string $identifier): string

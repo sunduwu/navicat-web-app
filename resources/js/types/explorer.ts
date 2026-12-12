@@ -40,6 +40,8 @@ export interface ExplorerLocation {
     arguments?: string | null;
     /** Triggers: the table they are defined on. */
     table?: string;
+    /** Triggers on engines that can switch them off (PostgreSQL): whether it is on. */
+    enabled?: boolean;
 }
 
 export interface ExplorerNode {

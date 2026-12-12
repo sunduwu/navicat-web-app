@@ -37,7 +37,7 @@ export interface AppCommand {
     label: string;
     icon?: Component;
     shortcut?: string;
-    /** Set for features not implemented yet, so the UI shows them as unavailable. */
+    /** Why the command cannot run from here (not implemented yet, or offered elsewhere). */
     unavailable?: string;
     run?: () => void;
 }
@@ -69,6 +69,9 @@ export const EDITOR_SHORTCUTS: { label: string; shortcut: string }[] = [
 ];
 
 const phase = (n: number): string => `Available in Phase ${n}`;
+
+/** New objects need a database or schema, which only the explorer's menus know. */
+const FROM_EXPLORER = 'Right-click a database or schema in the explorer to create one';
 
 /**
  * Every user-triggerable action in the shell, defined once and reused by the menu bar,
@@ -111,9 +114,9 @@ export function useAppCommands() {
             unavailable: canExecuteSql ? undefined : 'Requires the “Execute SQL” permission',
             run: canExecuteSql ? newQuery : undefined,
         } as AppCommand,
-        newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: phase(6) },
-        newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: phase(6) },
-        newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: phase(6) },
+        newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: FROM_EXPLORER },
+        newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: FROM_EXPLORER },
+        newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: FROM_EXPLORER },
         importWizard: { id: 'import', label: 'Import Wizard…', icon: Upload, unavailable: phase(7) },
         exportWizard: { id: 'export', label: 'Export Wizard…', icon: Download, unavailable: phase(7) },
         backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },

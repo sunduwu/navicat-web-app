@@ -12,6 +12,7 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     query: 'Query',
     data: 'Data',
     'new-table': 'New Table',
+    'new-object': 'New Object',
 };
 
 /** Says why a tab should not be closed silently (its unsaved work), or null. */

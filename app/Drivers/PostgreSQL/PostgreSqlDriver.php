@@ -29,6 +29,7 @@ use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\UnsupportedFeatureException;
+use App\Support\Sql\PdoPlaceholderEscaper;
 use App\Support\Sql\SqlDialect;
 use App\Support\Sql\SqlSplitter;
 use PDO;
@@ -53,6 +54,7 @@ use PDOException;
  */
 class PostgreSqlDriver extends AbstractPdoDriver
 {
+    use PostgreSqlObjectEditing;
     use PostgreSqlSchemaEditing;
 
     private const CURSOR = 'dbstudio_cursor';
@@ -93,6 +95,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::Ssl,
             DriverFeature::RecordEditing,
             DriverFeature::SchemaEditing,
+            DriverFeature::ObjectEditing,
         ], 63);
     }
 
@@ -101,6 +104,10 @@ class PostgreSqlDriver extends AbstractPdoDriver
         $options ??= new QueryOptions(timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
         $pdo = $this->pdo();
         $started = hrtime(true);
+
+        if ($bindings === []) {
+            $sql = PdoPlaceholderEscaper::escape($sql);
+        }
 
         if (! $options->readOnly) {
             if ($this->isTransactionControl($sql)) {

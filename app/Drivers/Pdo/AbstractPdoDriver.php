@@ -5,12 +5,19 @@ declare(strict_types=1);
 namespace App\Drivers\Pdo;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Objects\ObjectApplyResult;
+use App\Data\Database\Objects\ObjectReference;
+use App\Data\Database\Objects\ObjectSavePlan;
+use App\Data\Database\Objects\RoutineParameter;
+use App\Data\Database\Objects\RoutineRunResult;
+use App\Data\Database\Query\BinaryValue;
 use App\Data\Database\Query\FilterCondition;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
@@ -28,6 +35,7 @@ use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
+use App\Exceptions\Database\SchemaChangeRejectedException;
 use App\Exceptions\Database\UnsupportedFeatureException;
 use Closure;
 use PDO;
@@ -44,7 +52,7 @@ use Throwable;
  * is implemented by the concrete driver. Adding a new PDO engine means writing one
  * subclass; existing drivers are not touched.
  */
-abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEditorInterface, SchemaEditorInterface
+abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, SchemaEditorInterface
 {
     protected ?PDO $pdo = null;
 
@@ -429,6 +437,281 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEdito
     }
 
     /**
+     * Runs an object save plan (Phase 6B). Where DDL is transactional and the plan is
+     * atomic, everything runs in one transaction that is committed only when the target
+     * object exists afterwards. Otherwise (MySQL) statements run one by one: a failure
+     * after the DROP of the original runs the plan's restore statements, a failure while
+     * a temporary copy exists runs its cleanup statements.
+     */
+    public function applyObjectPlan(ObjectSavePlan $plan, ObjectReference $target, QueryOptions $options): ObjectApplyResult
+    {
+        $started = hrtime(true);
+        $transactional = $this->schemaDdlIsTransactional() && $plan->atomic;
+        $config = $this->config;
+        $applied = [];
+
+        try {
+            if ($transactional) {
+                $this->pdo()->exec($this->beginTransactionSql());
+            }
+
+            $before = $this->routineVersions($target);
+
+            foreach ($plan->statements as $index => $statement) {
+                try {
+                    $this->runObjectStatement($statement, $options);
+                } catch (QueryExecutionException $exception) {
+                    return $this->objectPlanFailed($plan, $target, $config, $transactional, $applied, $index, $exception->errorCode(), $exception->getMessage(), $options, $started);
+                } catch (NotConnectedException $exception) {
+                    if ($transactional || $plan->dropIndex === null || $index < $plan->dropIndex) {
+                        throw $exception;
+                    }
+
+                    // The statement may or may not have run: the catalog tells.
+                    $exists = $this->reopenForObjectPlan($config, $plan, $target) && $this->objectExists($target);
+
+                    if (! $exists) {
+                        return $this->objectPlanFailed($plan, $target, $config, false, $applied, $index, $exception->errorCode(), $exception->getMessage(), $options, $started, true);
+                    }
+
+                    if ($index === $plan->dropIndex) {
+                        return new ObjectApplyResult(false, $applied, $index, $exception->errorCode(), $exception->getMessage(), timeMs: $this->elapsedMs($started));
+                    }
+                }
+
+                $applied[] = $statement;
+            }
+
+            $after = $this->routineVersions($target);
+
+            // CREATE OR REPLACE with another overload's arguments replaced that one.
+            if ($plan->dropOldOverload !== null) {
+                foreach ($before as $oid => $version) {
+                    if ((string) $oid !== $plan->replacedRoutine && ($after[$oid] ?? null) !== $version) {
+                        return $this->objectPlanFailed($plan, $target, $config, $transactional, $applied, count($plan->statements) - 1, 'object_exists', sprintf(
+                            'Another "%s" with these arguments already exists: nothing was saved.',
+                            $target->name,
+                        ), $options, $started);
+                    }
+                }
+            }
+
+            // CREATE OR REPLACE with new arguments adds an overload instead of replacing.
+            if ($plan->dropOldOverload !== null && count($after) > count($before)) {
+                try {
+                    $this->runObjectStatement($plan->dropOldOverload, $options);
+                } catch (QueryExecutionException $exception) {
+                    return $this->objectPlanFailed($plan, $target, $config, $transactional, $applied, count($plan->statements), $exception->errorCode(), $exception->getMessage(), $options, $started);
+                }
+
+                $applied[] = $plan->dropOldOverload;
+            }
+
+            if (! $this->objectExists($target)) {
+                return $this->objectPlanFailed($plan, $target, $config, $transactional, $applied, count($plan->statements), 'wrong_object', sprintf(
+                    'After the statements ran there is no %s named "%s": nothing was saved.',
+                    str_replace('_', ' ', $target->kind->value),
+                    $target->name,
+                ), $options, $started);
+            }
+
+            if ($transactional) {
+                $this->pdo()->exec('COMMIT');
+            }
+        } catch (Throwable $exception) {
+            // Lost connection, failed COMMIT, a bug…: nothing may stay half-applied.
+            try {
+                $this->rollBackTransaction();
+            } catch (Throwable) {
+                // The original error is the one to report.
+            }
+
+            throw $exception instanceof PDOException ? $this->classifyStatementError($exception, $options) : $exception;
+        }
+
+        $saved = array_key_first(array_diff_assoc($after, $before));
+
+        return new ObjectApplyResult(true, $applied, timeMs: $this->elapsedMs($started), routineId: $saved === null ? null : (string) $saved);
+    }
+
+    /**
+     * Runs one statement of an object plan exactly as written.
+     */
+    protected function runObjectStatement(string $statement, QueryOptions $options): void
+    {
+        $this->executeQuery($statement, [], $options);
+    }
+
+    /**
+     * Prepares a (re)opened session for a plan's statements: its default database and
+     * the session variables the object was created with.
+     */
+    protected function enterObjectSession(ObjectSavePlan $plan, ObjectReference $target): void {}
+
+    private function reopenForObjectPlan(?ConnectionConfig $config, ObjectSavePlan $plan, ObjectReference $target): bool
+    {
+        if ($config === null) {
+            return false;
+        }
+
+        try {
+            $this->connect($config);
+            $this->enterObjectSession($plan, $target);
+
+            return true;
+        } catch (DatabaseDriverException) {
+            return false;
+        }
+    }
+
+    /**
+     * Runs the original definition again after a failed save: the connection is opened
+     * again if it was lost, and the statement gets at least two minutes, because another
+     * session may still hold the lock that made the save fail.
+     *
+     * @return ?bool Null when the object exists after all, so nothing is missing.
+     */
+    private function restoreObject(ObjectSavePlan $plan, ObjectReference $target, ?ConnectionConfig $config, QueryOptions $options): ?bool
+    {
+        $patient = new QueryOptions(timeoutSeconds: max(120, $options->timeoutSeconds));
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            try {
+                if (! $this->isConnected() && ! $this->reopenForObjectPlan($config, $plan, $target)) {
+                    continue;
+                }
+
+                if ($this->objectExists($target)) {
+                    return null;
+                }
+
+                foreach ($plan->restore as $statement) {
+                    $this->runObjectStatement($statement, $patient);
+                }
+
+                return true;
+            } catch (NotConnectedException) {
+                continue;
+            } catch (DatabaseDriverException) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Runs maintenance statements one by one, each outside any transaction of ours, and
+     * returns the engine's messages (MySQL Msg_type / Msg_text rows), or one line per
+     * statement when the engine reports nothing.
+     */
+    public function runMaintenance(SchemaChangePlan $plan, QueryOptions $options): array
+    {
+        $messages = [];
+
+        foreach ($plan->statements as $statement) {
+            $result = $this->executeQuery($statement, [], $options);
+            $names = array_map(static fn (ResultColumn $column): string => strtolower($column->name), $result->columns);
+            $type = array_search('msg_type', $names, true);
+            $text = array_search('msg_text', $names, true);
+
+            if ($type !== false && $text !== false && $result->rows !== []) {
+                foreach ($result->rows as $row) {
+                    $cell = static fn (mixed $value): string => is_scalar($value) ? (string) $value : '';
+                    $messages[] = sprintf('%s: %s', $cell($row[$type] ?? null), $cell($row[$text] ?? null));
+                }
+
+                continue;
+            }
+
+            $messages[] = sprintf('%s: done (%.0f ms)', $statement, $result->executionTimeMs);
+        }
+
+        return $messages;
+    }
+
+    public function routineParameters(ObjectReference $routine): array
+    {
+        throw new SchemaChangeRejectedException('Running routines is not available for this database engine.', 'unsupported_change');
+    }
+
+    public function runRoutine(ObjectReference $routine, array $arguments, QueryOptions $options, int $maxResultSets, int $maxRows): RoutineRunResult
+    {
+        throw new SchemaChangeRejectedException('Running routines is not available for this database engine.', 'unsupported_change');
+    }
+
+    /**
+     * @param  list<RoutineParameter>  $parameters
+     * @param  list<?string>  $arguments
+     *
+     * @throws SchemaChangeRejectedException invalid_statement
+     */
+    protected static function assertRoutineArguments(array $parameters, array $arguments): void
+    {
+        $expected = count(array_filter($parameters, static fn (RoutineParameter $parameter): bool => $parameter->takesValue()));
+
+        if (count($arguments) !== $expected) {
+            throw new SchemaChangeRejectedException(sprintf('The routine takes %d argument(s); %d were given.', $expected, count($arguments)), 'invalid_statement');
+        }
+    }
+
+    /**
+     * An OUT value as text for the run panel (binary as hex).
+     */
+    protected static function routineValue(mixed $value): ?string
+    {
+        return match (true) {
+            $value === null => null,
+            $value instanceof BinaryValue => '0x'.bin2hex($value->preview).($value->sizeBytes > strlen($value->preview) ? '…' : ''),
+            is_bool($value) => $value ? 'true' : 'false',
+            is_scalar($value) => (string) $value,
+            default => null,
+        };
+    }
+
+    abstract public function objectExists(ObjectReference $object): bool;
+
+    /**
+     * The routines that carry this name in the object's schema (PostgreSQL overloads):
+     * oid => a version that changes whenever the routine is replaced.
+     *
+     * @return array<int|string, string>
+     */
+    protected function routineVersions(ObjectReference $routine): array
+    {
+        return [];
+    }
+
+    /**
+     * @param  list<string>  $applied
+     * @param  bool  $dropped  The original is gone although the statement at $dropIndex reported an error.
+     */
+    private function objectPlanFailed(ObjectSavePlan $plan, ObjectReference $target, ?ConnectionConfig $config, bool $transactional, array $applied, int $index, string $errorCode, string $message, QueryOptions $options, int $started, bool $dropped = false): ObjectApplyResult
+    {
+        if ($transactional) {
+            $this->rollBackTransaction();
+
+            return new ObjectApplyResult(false, [], $index, $errorCode, $message, timeMs: $this->elapsedMs($started));
+        }
+
+        $restored = null;
+
+        if ($plan->dropIndex !== null && ($dropped || $index > $plan->dropIndex) && $plan->restore !== []) {
+            $restored = $this->restoreObject($plan, $target, $config, $options);
+        } elseif ($index > 0 && ($plan->dropIndex === null || $index < $plan->dropIndex)) {
+            foreach ($plan->cleanup as $statement) {
+                try {
+                    $this->runObjectStatement($statement, $options);
+                } catch (DatabaseDriverException) {
+                    // Best effort: the original failure is the one to report.
+                }
+            }
+        }
+
+        return new ObjectApplyResult(false, $applied, $index, $errorCode, $message, $restored, $this->elapsedMs($started), original: $restored === false ? implode(";\n", $plan->restore) : null);
+    }
+
+    /**
      * Whether DDL can be rolled back in this engine (PostgreSQL, SQLite).
      */
     protected function schemaDdlIsTransactional(): bool
@@ -722,7 +1005,19 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEdito
             return QueryResult::affected($affected, $this->elapsedMs($startedNs));
         }
 
-        $columns = $this->resultColumns($statement, $columnCount);
+        $result = $this->readRowset($statement, $options, $startedNs);
+        $statement->closeCursor();
+
+        return $result;
+    }
+
+    /**
+     * The current rowset of a statement that has columns, at most $options->maxRows rows,
+     * leaving the cursor open for nextRowset().
+     */
+    protected function readRowset(PDOStatement $statement, QueryOptions $options, int $startedNs): QueryResult
+    {
+        $columns = $this->resultColumns($statement, $statement->columnCount());
         $nativeTypes = array_map(static fn (ResultColumn $column): ?string => $column->nativeType, $columns);
         $rows = [];
         $truncated = false;
@@ -736,8 +1031,6 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEdito
             /** @var list<mixed> $row */
             $rows[] = $this->values->convertRow($row, $nativeTypes);
         }
-
-        $statement->closeCursor();
 
         return new QueryResult($columns, $rows, $this->elapsedMs($startedNs), truncated: $truncated);
     }
@@ -817,7 +1110,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, RecordEdito
         return round((hrtime(true) - $startedNs) / 1_000_000, 3);
     }
 
-    private function safelyEndStatement(QueryOptions $options, bool $succeeded): void
+    protected function safelyEndStatement(QueryOptions $options, bool $succeeded): void
     {
         if ($this->pdo === null) {
             return;

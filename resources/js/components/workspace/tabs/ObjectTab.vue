@@ -1,32 +1,45 @@
 <script setup lang="ts">
-import { Copy, Link2, LoaderCircle, Plug, RefreshCw, SquareFunction, SquareTerminal, TriangleAlert, Zap } from 'lucide-vue-next';
-import { computed, ref, watch } from 'vue';
-import { definitionParams, useObjectTabs } from '@/composables/useObjectTabs';
+import { usePage } from '@inertiajs/vue3';
+import { Copy, Eye, Layers, Link2, LoaderCircle, Plug, RefreshCw, SquareFunction, SquareTerminal, TriangleAlert, Zap } from 'lucide-vue-next';
+import { computed, nextTick, ref, watch } from 'vue';
+import ObjectEditor from '@/components/objects/ObjectEditor.vue';
+import { definitionLocation, definitionParams, useObjectTabs } from '@/composables/useObjectTabs';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
-import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
+import { objectApi } from '@/services/objects';
 import { useConnectionsStore } from '@/stores/connections';
+import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
+import { useWorkspaceStore } from '@/stores/workspace';
+import type { ObjectLocation, ObjectRead } from '@/types/objects';
 import type { WorkspaceTab } from '@/types/workspace';
 import { TYPE_LABELS } from '@/utils/explorerNodes';
 
 /**
- * Read-only CREATE statement of a procedure, function or trigger. Editing objects is
- * Phase 6 (object management); the SQL editor with highlighting is Phase 4.
+ * A view, materialized view, procedure, function or trigger in the object editor
+ * (Phase 6B; before, a read-only definition). Users without schema.modify get the
+ * same tab read-only.
  */
 const props = defineProps<{ tab: WorkspaceTab }>();
 
+const page = usePage();
 const store = useConnectionsStore();
 const messages = useMessagesStore();
-const { openStructure } = useObjectTabs();
+const workspace = useWorkspaceStore();
+const layout = useLayoutStore();
+const { openStructure, openObjectEditor } = useObjectTabs();
 
 const params = computed(() => definitionParams(props.tab.params));
+const location = computed<ObjectLocation | null>(() => (params.value ? definitionLocation(params.value) : null));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
+const permissions = computed<string[]>(() => page.props.auth?.permissions ?? []);
+const canModify = computed(() => permissions.value.includes('schema.modify'));
+const canExecute = computed(() => permissions.value.includes('sql.execute'));
 
-const definition = ref<string | null>(null);
-const loaded = ref(false);
+const read = ref<ObjectRead | null>(null);
 const loading = ref(false);
 const error = ref<{ code: string; message: string } | null>(null);
+const editor = ref<InstanceType<typeof ObjectEditor> | null>(null);
 
 const icon = computed(() => {
     switch (params.value?.objectType) {
@@ -34,27 +47,30 @@ const icon = computed(() => {
             return SquareTerminal;
         case 'function':
             return SquareFunction;
+        case 'view':
+            return Eye;
+        case 'materialized_view':
+            return Layers;
         default:
             return Zap;
     }
 });
 
 const heading = computed(() => {
-    const location = params.value;
+    const current = params.value;
 
-    if (!location) {
+    if (!current) {
         return props.tab.title;
     }
 
-    const name = `${location.schema ? `${location.schema}.` : ''}${location.name}`;
+    const name = `${current.schema ? `${current.schema}.` : ''}${current.name}`;
 
-    return location.objectType === 'trigger' ? name : `${name}(${location.arguments ?? ''})`;
+    return current.objectType === 'procedure' || current.objectType === 'function' ? `${name}(${current.arguments ?? ''})` : name;
 });
 
-async function load(refresh = false): Promise<void> {
-    const location = params.value;
-
-    if (!location) {
+/** @param discard Drop the editor's unsaved text once the definition has arrived. */
+async function load(discard = false): Promise<void> {
+    if (!location.value) {
         error.value = { code: 'invalid_tab', message: 'This tab no longer points to a valid object. Close it and open the object again.' };
 
         return;
@@ -70,23 +86,30 @@ async function load(refresh = false): Promise<void> {
     error.value = null;
 
     try {
-        const result = await explorerApi.definition(
-            location.connectionId,
-            { database: location.database, schema: location.schema, type: location.objectType, name: location.lookupName, table: location.table },
-            refresh,
-        );
-        definition.value = result.definition;
-        loaded.value = true;
+        read.value = await objectApi.definition(location.value);
+
+        if (discard) {
+            await nextTick();
+            editor.value?.discard();
+        }
     } catch (caught) {
         const apiError = caught instanceof ApiError ? caught : null;
         error.value = { code: apiError?.code ?? 'unexpected', message: apiError?.message ?? 'Could not load the definition.' };
 
         if (apiError?.code === 'not_connected') {
-            await store.refreshOne(location.connectionId);
+            await store.refreshOne(location.value.connectionId);
         }
     } finally {
         loading.value = false;
     }
+}
+
+function reloadFromServer(): void {
+    if (editor.value?.dirty === true && !window.confirm('Reload the definition from the server and discard your unsaved changes?')) {
+        return;
+    }
+
+    void load(true);
 }
 
 async function connect(): Promise<void> {
@@ -96,12 +119,14 @@ async function connect(): Promise<void> {
 }
 
 async function copy(): Promise<void> {
-    if (definition.value === null) {
+    const definition = read.value?.definition;
+
+    if (!definition) {
         return;
     }
 
     try {
-        await navigator.clipboard.writeText(definition.value);
+        await navigator.clipboard.writeText(definition);
         messages.push('info', `Copied the definition of “${params.value?.name}”.`);
     } catch {
         messages.push('error', 'The browser did not allow copying to the clipboard.');
@@ -109,20 +134,35 @@ async function copy(): Promise<void> {
 }
 
 function openTable(): void {
-    const location = params.value;
+    const current = params.value;
 
-    if (location?.table) {
-        openStructure({
-            connectionId: location.connectionId,
-            database: location.database,
-            schema: location.schema,
-            object: location.table,
-            objectKind: 'table',
-        });
+    if (current?.table) {
+        openStructure({ connectionId: current.connectionId, database: current.database, schema: current.schema, object: current.table, objectKind: 'table' });
     }
 }
 
-useLoadWhenActive(() => props.tab, load);
+function saved(next: ObjectLocation): void {
+    const current = params.value;
+
+    if (!current) {
+        return;
+    }
+
+    layout.requestExplorerReload(next.connectionId, next.database, next.schema, next.kind);
+
+    if (next.name === current.name && next.lookupName === current.lookupName) {
+        void load();
+
+        return;
+    }
+
+    // Saved under another name, or a routine's identity changed: this tab's object is
+    // gone (or is the copy's original); show the saved one.
+    workspace.close(props.tab.id, true);
+    openObjectEditor(next, current.name === next.name ? current.arguments : null);
+}
+
+useLoadWhenActive(() => props.tab, () => load());
 
 watch(
     () => profile.value?.state.status,
@@ -156,8 +196,8 @@ watch(
                 <button
                     type="button"
                     class="flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
-                    :disabled="definition === null"
-                    title="Copy the definition"
+                    :disabled="!read?.definition"
+                    title="Copy the definition as loaded"
                     @click="copy"
                 >
                     <Copy class="size-3.5" /> Copy
@@ -167,15 +207,16 @@ watch(
                     class="flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
                     :disabled="loading"
                     title="Reload from the server"
-                    @click="load(true)"
+                    @click="reloadFromServer"
                 >
                     <RefreshCw class="size-3.5" :class="loading ? 'animate-spin' : ''" /> Refresh
                 </button>
             </div>
         </header>
 
-        <div v-if="error" class="flex flex-col items-center gap-2 px-6 py-10 text-center" role="alert">
-            <TriangleAlert class="size-7 text-danger" :stroke-width="1.5" />
+        <!-- Above the editor when a reload failed: its unsaved text stays. -->
+        <div v-if="error" class="flex shrink-0 flex-col items-center gap-2 px-6 text-center" :class="read?.definition ? 'border-b border-line py-3' : 'py-10'" role="alert">
+            <TriangleAlert class="text-danger" :class="read?.definition ? 'size-4' : 'size-7'" :stroke-width="1.5" />
             <p class="max-w-md text-[12.5px]">{{ error.message }}</p>
             <button
                 v-if="error.code === 'not_connected' && profile"
@@ -188,18 +229,28 @@ watch(
             </button>
         </div>
 
-        <div v-else-if="!loaded" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
+        <div v-if="!error && (!read || !location)" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
             <LoaderCircle class="size-4 animate-spin" /> Loading definition…
         </div>
 
-        <p v-else-if="definition === null" class="px-6 py-10 text-center text-[12.5px] text-fg-muted" data-testid="definition-hidden">
+        <p v-else-if="!error && read && !read.definition" class="px-6 py-10 text-center text-[12.5px] text-fg-muted" data-testid="definition-hidden">
             The server did not return this object's definition. Your database account may not be allowed to read it.
         </p>
 
-        <pre
-            v-else
-            class="min-h-0 flex-1 overflow-auto bg-surface-2 px-4 py-3 font-mono text-[12px] leading-relaxed whitespace-pre select-text"
-            data-testid="definition-sql"
-        >{{ definition }}</pre>
+        <ObjectEditor
+            v-else-if="read?.definition && location"
+            ref="editor"
+            :tab-id="tab.id"
+            :location="location"
+            :engine="profile?.type ?? ''"
+            :can-modify="canModify"
+            :can-execute="canExecute"
+            :definition="read.definition"
+            :version="read.version"
+            :info="read.info"
+            :parameters="read.parameters"
+            @saved="saved"
+            @reload="load(true)"
+        />
     </div>
 </template>

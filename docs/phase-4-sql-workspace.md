@@ -189,7 +189,7 @@ The browser gets the row limits and script size from the shared Inertia prop `ed
 ## Known limitations
 
 - **Nothing persists between runs** (architecture choice A): session variables, `USE`, temporary tables and open transactions end with the run. A transaction left open is rolled back and reported.
-- **`?` in PostgreSQL SQL.** PDO treats `?` as a placeholder. Write jsonb `?`, `?|` and `?&` as `??`, `??|` and `??&`, or use `jsonb_exists()`.
+- **`?` and `:name` in PostgreSQL SQL** run as written: jsonb `?`, `?|` and `?&`, array slices (`a[lo:hi]`) and function bodies. `PdoPlaceholderEscaper` rewrites a statement that holds them so that PDO does not read them as placeholders; a server error message may therefore quote `E'…'` where the script has `$$…$$`. In code, `??` still means `?` (older scripts were told to write it so), so a custom operator named `??` cannot be used.
 - **Multiple result sets.** A `CALL` to a procedure that returns several result sets shows the first one.
 - **Stop needs concurrency.** See Cancellation: it needs more than one PHP worker, and SQLite statements cannot be interrupted mid-statement.
 - **Developers can run DDL.** `schema.modify` is not enforced on SQL text; use database privileges.

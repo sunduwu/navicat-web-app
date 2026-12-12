@@ -1,5 +1,6 @@
 import { useWorkspaceStore } from '@/stores/workspace';
-import type { ExplorerLocation, MetadataObjectKind, RoutineKind } from '@/types/explorer';
+import type { ExplorerLocation, MetadataObjectKind } from '@/types/explorer';
+import { isObjectKind, type ObjectKind, type ObjectLocation } from '@/types/objects';
 import { qualifiedName } from '@/utils/explorerNodes';
 
 type TabParams = Record<string, string | number | boolean | null>;
@@ -41,10 +42,10 @@ export interface DefinitionTabParams {
     connectionId: number;
     database: string;
     schema: string | null;
-    objectType: RoutineKind | 'trigger';
+    objectType: ObjectKind;
     /** Display name. */
     name: string;
-    /** Routines: the overload's specificName; triggers: their name. */
+    /** Routines: the overload's specificName; views and triggers: their name. */
     lookupName: string;
     /** Triggers: their table. */
     table: string | null;
@@ -62,7 +63,7 @@ export function definitionParams(params: TabParams): DefinitionTabParams | null 
         typeof database !== 'string' ||
         typeof name !== 'string' ||
         typeof lookupName !== 'string' ||
-        (objectType !== 'procedure' && objectType !== 'function' && objectType !== 'trigger') ||
+        !isObjectKind(objectType) ||
         (objectType === 'trigger' && typeof table !== 'string')
     ) {
         return null;
@@ -78,6 +79,39 @@ export function definitionParams(params: TabParams): DefinitionTabParams | null 
         table: typeof table === 'string' ? table : null,
         arguments: typeof params.arguments === 'string' ? params.arguments : null,
     };
+}
+
+/** The object editor's location of a definition tab. */
+export function definitionLocation(params: DefinitionTabParams): ObjectLocation {
+    return {
+        connectionId: params.connectionId,
+        database: params.database,
+        schema: params.schema,
+        kind: params.objectType,
+        name: params.name,
+        table: params.table,
+        lookupName: params.lookupName,
+    };
+}
+
+export interface NewObjectTabParams {
+    connectionId: number;
+    database: string;
+    schema: string | null;
+    kind: ObjectKind;
+    /** Triggers: the table they go on, when known. */
+    table: string | null;
+}
+
+/** Reads a new-object tab's params back from the (persisted, untyped) tab params. */
+export function newObjectParams(params: TabParams): NewObjectTabParams | null {
+    const { connectionId, database, schema, kind, table } = params;
+
+    if (typeof connectionId !== 'number' || typeof database !== 'string' || !isObjectKind(kind)) {
+        return null;
+    }
+
+    return { connectionId, database, schema: typeof schema === 'string' ? schema : null, kind, table: typeof table === 'string' ? table : null };
 }
 
 export interface NewTableTabParams {
@@ -98,6 +132,15 @@ export function newTableParams(params: TabParams): NewTableTabParams | null {
 }
 
 let newTableSequence = 0;
+let newObjectSequence = 0;
+
+const KIND_LABELS: Record<ObjectKind, string> = {
+    view: 'view',
+    materialized_view: 'materialized view',
+    procedure: 'procedure',
+    function: 'function',
+    trigger: 'trigger',
+};
 
 /**
  * Opens database objects in workspace tabs. One tab per object: opening it again
@@ -153,15 +196,15 @@ export function useObjectTabs() {
         });
     }
 
-    /** Procedures, functions and triggers: their CREATE statement. */
+    /** Views, materialized views, procedures, functions and triggers: the object editor. */
     function openDefinition(location: ExplorerLocation): void {
         const type = location.objectKind;
 
-        if (location.database === undefined || location.object === undefined || (type !== 'procedure' && type !== 'function' && type !== 'trigger')) {
+        if (location.database === undefined || location.object === undefined || !isObjectKind(type)) {
             return;
         }
 
-        const lookupName = type === 'trigger' ? location.object : location.specificName;
+        const lookupName = type === 'procedure' || type === 'function' ? location.specificName : location.object;
 
         if (lookupName === undefined || (type === 'trigger' && location.table === undefined)) {
             return;
@@ -180,7 +223,7 @@ export function useObjectTabs() {
 
         workspace.open('definition', {
             key: JSON.stringify([params.connectionId, params.database, params.schema, type, params.table, lookupName]),
-            title: type === 'trigger' ? qualifiedName(location) : `${qualifiedName(location)}()`,
+            title: type === 'procedure' || type === 'function' ? `${qualifiedName(location)}()` : qualifiedName(location),
             params: { ...params },
         });
     }
@@ -204,5 +247,33 @@ export function useObjectTabs() {
         });
     }
 
-    return { openStructure, openData, openDefinition, openObject, openNewTable };
+    /** The object editor for an object known by its editor location (after a save or rename). */
+    function openObjectEditor(location: ObjectLocation, args: string | null = null): void {
+        if (location.name === null) {
+            return;
+        }
+
+        openDefinition({
+            connectionId: location.connectionId,
+            database: location.database,
+            schema: location.schema,
+            object: location.name,
+            objectKind: location.kind,
+            specificName: location.lookupName ?? location.name,
+            arguments: args,
+            table: location.table ?? undefined,
+        });
+    }
+
+    /** The object editor for a new view, routine or trigger. Each call opens a new tab. */
+    function openNewObject(location: NewObjectTabParams): void {
+        newObjectSequence++;
+        workspace.open('new-object', {
+            key: JSON.stringify([location.connectionId, location.database, location.schema, location.kind, Date.now(), newObjectSequence]),
+            title: `New ${KIND_LABELS[location.kind]} · ${location.table ?? location.schema ?? location.database}`,
+            params: { ...location },
+        });
+    }
+
+    return { openStructure, openData, openDefinition, openObject, openNewTable, openObjectEditor, openNewObject };
 }

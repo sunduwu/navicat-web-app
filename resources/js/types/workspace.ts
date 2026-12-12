@@ -4,8 +4,10 @@
  * functions, triggers) tabs, one per object; Phase 4 the SQL editor's 'query' tabs.
  * Phase 5 adds 'data' (table rows); Phase 6A 'new-table' (the table designer for a table
  * that does not exist yet; existing tables are designed in their 'structure' tab).
+ * Phase 6B turns 'definition' into the object editor (views and materialized views
+ * too) and adds 'new-object' (a view, routine or trigger that does not exist yet).
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

@@ -32,4 +32,5 @@ enum DriverFeature: string
     case RecordEditing = 'record_editing';
     /** Phase 6A: the table designer (create/alter tables) and table actions (SchemaEditorInterface). */
     case SchemaEditing = 'schema_editing';
+    case ObjectEditing = 'object_editing';
 }

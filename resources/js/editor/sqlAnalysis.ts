@@ -8,6 +8,21 @@
 const BACKTICK_ENGINES = new Set(['mysql', 'mariadb']);
 
 /**
+ * The engine names these helpers use. Connection profiles carry the server's
+ * DatabaseType values, where PostgreSQL is "pgsql" and SQL Server "sqlsrv".
+ */
+function canonical(engine: string | null | undefined): string {
+    switch (engine) {
+        case 'pgsql':
+            return 'postgresql';
+        case 'sqlsrv':
+            return 'sqlserver';
+        default:
+            return engine ?? '';
+    }
+}
+
+/**
  * Replace the contents of string literals and comments with spaces (same length, so
  * offsets still line up). Quoted identifiers are kept: they name tables and columns.
  */
@@ -99,7 +114,8 @@ export function unquoteIdentifier(raw: string): string {
 }
 
 /** Quote an identifier for the engine when it is not a plain lower-case-safe name. */
-export function quoteIdentifier(name: string, engine: string): string {
+export function quoteIdentifier(name: string, engineType: string): string {
+    const engine = canonical(engineType);
     const plain = BACKTICK_ENGINES.has(engine) ? /^[A-Za-z_][\w$]*$/ : /^[a-z_][a-z0-9_$]*$/;
 
     if (plain.test(name) && !RESERVED.has(name.toUpperCase())) {
@@ -247,7 +263,7 @@ ENGINE_KEYWORDS.cockroachdb = ENGINE_KEYWORDS.postgresql!;
 
 /** Keywords suggested for an engine. */
 export function keywordsFor(engine: string): string[] {
-    return [...new Set([...COMMON_KEYWORDS, ...(ENGINE_KEYWORDS[engine] ?? [])])];
+    return [...new Set([...COMMON_KEYWORDS, ...(ENGINE_KEYWORDS[canonical(engine)] ?? [])])];
 }
 
 /** Reserved words that must be quoted when used as identifiers. */
@@ -262,7 +278,7 @@ export function languageFor(engine: string | null | undefined): 'mysql' | 'pgsql
         return 'mysql';
     }
 
-    if (engine === 'postgresql' || engine === 'cockroachdb') {
+    if (canonical(engine) === 'postgresql' || engine === 'cockroachdb') {
         return 'pgsql';
     }
 
@@ -273,7 +289,7 @@ export function languageFor(engine: string | null | undefined): 'mysql' | 'pgsql
 export function formatterLanguage(
     engine: string | null | undefined,
 ): 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'transactsql' | 'plsql' | 'sql' {
-    switch (engine) {
+    switch (canonical(engine)) {
         case 'mysql':
             return 'mysql';
         case 'mariadb':

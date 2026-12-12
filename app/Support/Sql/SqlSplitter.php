@@ -24,6 +24,12 @@ final class SqlSplitter
         'EXTENSION', 'SERVER', 'TABLESPACE', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT', 'RULE', 'POLICY',
     ];
 
+    /** Words that begin (or are part of) a routine body which is one simple statement. */
+    private const SIMPLE_BODY = ['RETURN', 'SET', 'SELECT', 'CALL', 'DO', 'DROP', 'ALTER', 'TRUNCATE', 'FROM', 'INTO', 'VALUES', 'WITH', 'EXECUTE', 'PREPARE', 'SIGNAL'];
+
+    /** Words after which a new statement begins inside a body. */
+    private const STATEMENT_OPENERS = ['THEN', 'ELSE', 'DO', 'LOOP', 'BEGIN', 'REPEAT'];
+
     /** Words after END that close something other than BEGIN (CASE closes a CASE). */
     private const END_QUALIFIERS = ['IF', 'LOOP', 'WHILE', 'REPEAT', 'CASE', 'FOR'];
 
@@ -47,6 +53,17 @@ final class SqlSplitter
     private int $depth = 0;
 
     private string $previous = '';
+
+    /** The last word read, upper-cased ('' when the last token was not a word). */
+    private string $lastWord = '';
+
+    /** The control statement that is the whole body of a MySQL routine or trigger (IF … END IF). */
+    private ?string $bodyOpener = null;
+
+    private int $bodyOpenerDepth = 0;
+
+    /** Whether the body of a compound object has begun with something else. */
+    private bool $bodyStarted = false;
 
     private string $delimiter = ';';
 
@@ -214,9 +231,12 @@ final class SqlSplitter
             $word = $cut === false ? $match[0] : substr($match[0], 0, $cut);
             $end = $i + strlen($word);
             $previous = $this->previous;
+            $lastWord = $this->lastWord;
             $this->content($i, $end, 'w');
+            $this->lastWord = strtoupper($word);
 
-            return $this->word(strtoupper($word), $end, $previous);
+            // END IF, END CASE… are read as one token: the statement reaches to its end.
+            return $this->contentEnd = $this->word(strtoupper($word), $end, $previous, $lastWord);
         }
 
         $this->content($i, $i + 1, $char);
@@ -227,9 +247,43 @@ final class SqlSplitter
     /**
      * Track BEGIN … END bodies of compound statements. Returns where scanning resumes.
      */
-    private function word(string $word, int $end, string $previous): int
+    private function word(string $word, int $end, string $previous, string $lastWord): int
     {
         $isFirst = $this->words === [];
+
+        if ($this->bodyOpener !== null) {
+            $closes = $word === 'END' && $previous !== '.' && $this->peekWords($end, 1) === [$this->bodyOpener];
+
+            if ($closes && --$this->bodyOpenerDepth === 0) {
+                $this->bodyOpener = null;
+                $this->bodyStarted = true;
+                $this->depth--;
+                preg_match('/\G\s*[A-Za-z_]+/', $this->sql, $match, 0, $end);
+
+                return $end + strlen($match[0] ?? '');
+            }
+
+            if ($word === $this->bodyOpener && $this->opensControlStatement($word, $end, $previous, $lastWord)) {
+                $this->bodyOpenerDepth++;
+            }
+        } elseif ($this->depth === 0 && ! $this->bodyStarted && $this->hasControlBodies() && $this->isCompound()) {
+            if (in_array($word, self::SIMPLE_BODY, true) && ! ($word === 'SET' && $lastWord === 'CHARACTER')) {
+                $this->bodyStarted = true;
+            } elseif ($word === 'CASE') {
+                // Closed by END CASE, as a CASE inside BEGIN … END is.
+                $this->bodyStarted = true;
+                $this->depth++;
+
+                return $end;
+            } elseif (in_array($word, ['IF', 'LOOP', 'WHILE', 'REPEAT'], true)
+                && ! ($word === 'IF' && $this->peekWords($end, 2) === ['NOT', 'EXISTS'])) {
+                $this->bodyOpener = $word;
+                $this->bodyOpenerDepth = 1;
+                $this->depth++;
+
+                return $end;
+            }
+        }
 
         if (count($this->words) < 16) {
             $this->words[] = $word;
@@ -265,6 +319,28 @@ final class SqlSplitter
         return $end;
     }
 
+    /**
+     * MySQL and MariaDB: the body of a routine or trigger may be one IF, CASE or loop
+     * without BEGIN … END.
+     */
+    private function hasControlBodies(): bool
+    {
+        return ! $this->dialect->compoundNeedsAtomic && in_array('PROCEDURE', $this->dialect->compoundObjects, true);
+    }
+
+    /**
+     * Whether a word inside a control body opens a nested statement of its kind, rather
+     * than being a function (IF(…), REPEAT(…)) or a clause (DROP TABLE IF EXISTS).
+     */
+    private function opensControlStatement(string $word, int $end, string $previous, string $lastWord): bool
+    {
+        return match ($word) {
+            'IF' => $previous === ';' || $previous === ':' || ($previous === 'w' && in_array($lastWord, self::STATEMENT_OPENERS, true)),
+            'REPEAT' => preg_match('/\G\s*\(/', $this->sql, offset: $end) !== 1,
+            default => true,
+        };
+    }
+
     private function isCompound(): bool
     {
         if (($this->words[0] ?? null) !== 'CREATE') {
@@ -297,6 +373,7 @@ final class SqlSplitter
         $this->contentStart ??= $start;
         $this->contentEnd = $end;
         $this->previous = $last;
+        $this->lastWord = '';
     }
 
     private function emit(): void
@@ -324,6 +401,10 @@ final class SqlSplitter
         $this->words = [];
         $this->depth = 0;
         $this->previous = '';
+        $this->lastWord = '';
+        $this->bodyOpener = null;
+        $this->bodyOpenerDepth = 0;
+        $this->bodyStarted = false;
     }
 
     /**

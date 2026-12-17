@@ -1,6 +1,6 @@
 # Phase 8A — SQL Server driver and SSL certificates (design)
 
-Date: 2026-12-18. Status: draft for approval. Branch: `phase8a-sqlserver-ssl`
+Date: 2026-12-18. Status: approved. Branch: `phase8a-sqlserver-ssl`
 (from `main` at 9fd951f, after the Phase 7B merge).
 
 ## Intent

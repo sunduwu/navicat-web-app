@@ -43,6 +43,7 @@ import { objectApi } from '@/services/objects';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import type { ConnectionProfile, DatabaseEngine } from '@/types';
@@ -62,6 +63,7 @@ import {
     triggerNodes,
 } from '@/utils/explorerNodes';
 import { exportMenuEntries } from '@/utils/exportMenus';
+import { importMenuEntries } from '@/utils/importMenus';
 import { objectMenuEntries } from '@/utils/objectMenus';
 
 const props = defineProps<{
@@ -74,6 +76,7 @@ const layout = useLayoutStore();
 const messages = useMessagesStore();
 const store = useConnectionsStore();
 const exports = useExportsStore();
+const imports = useImportsStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
 const { openStructure, openData, openObject, openNewTable, openDefinition, openNewObject } = useObjectTabs();
@@ -197,6 +200,14 @@ function exportItems(node: ExplorerNode): MenuEntry[] {
         supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
         canExport: canExport.value,
         open: exports.openDialog,
+    });
+}
+
+function importItems(node: ExplorerNode): MenuEntry[] {
+    return importMenuEntries(node, {
+        supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
+        permissions: page.props.auth.permissions,
+        open: imports.openWizard,
     });
 }
 
@@ -442,6 +453,7 @@ function nodeMenu(node: ExplorerNode): MenuEntry[] {
             { type: 'item', id: 'object-structure', label: 'Open Structure', icon: FileSearch, disabled: !location, action: () => location && openStructure(location) },
             ...(node.location ? [newQueryItem(node.location)] : []),
             ...exportItems(node),
+            ...importItems(node),
             { type: 'item', id: 'object-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) },
             ...(node.kind === 'table' ? tableActionItems(node) : []),
             ...objectItems(node),
@@ -479,6 +491,7 @@ function nodeMenu(node: ExplorerNode): MenuEntry[] {
               ]
             : []),
         ...exportItems(node),
+        ...importItems(node),
         ...(node.kind === 'object-group'
             ? []
             : [{ type: 'item', id: 'node-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) } as MenuEntry]),

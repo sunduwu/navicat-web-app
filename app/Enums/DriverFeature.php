@@ -35,4 +35,6 @@ enum DriverFeature: string
     case ObjectEditing = 'object_editing';
     /** Phase 7A: every row of a table or query for background exports (RowExportInterface). */
     case DataExport = 'data_export';
+    /** Phase 7B: rows written into a table for background imports (RowImportInterface). */
+    case DataImport = 'data_import';
 }

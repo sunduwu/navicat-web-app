@@ -74,6 +74,29 @@ final class SqlSplitter
      */
     public function split(string $sql): array
     {
+        return $this->scan($sql, ';', true)['statements'];
+    }
+
+    /**
+     * The statements of the start of a longer script: only those whose delimiter is in
+     * $buffer, and a DELIMITER command only once its line end is there. Lines and columns
+     * count from the start of $buffer.
+     *
+     * @param  string  $delimiter  In force where $buffer starts.
+     * @param  bool  $final  $buffer is the end of the script: the rest is a statement too.
+     * @return array{statements: list<SqlStatement>, consumed: int, delimiter: string} Bytes
+     *                                                                                 of $buffer the statements took, and the delimiter in force after them.
+     */
+    public function splitPart(string $buffer, string $delimiter, bool $final = false): array
+    {
+        return $this->scan($buffer, $delimiter, $final);
+    }
+
+    /**
+     * @return array{statements: list<SqlStatement>, consumed: int, delimiter: string}
+     */
+    private function scan(string $sql, string $delimiter, bool $final): array
+    {
         $this->sql = $sql;
         $this->length = strlen($sql);
         $this->lineStarts = [0];
@@ -84,7 +107,8 @@ final class SqlSplitter
             $this->lineStarts[] = $offset + 1;
         }
 
-        $this->delimiter = ';';
+        $this->delimiter = $delimiter;
+        $consumed = 0;
         $i = 0;
 
         while ($i < $this->length) {
@@ -92,8 +116,13 @@ final class SqlSplitter
 
             if ($this->dialect->delimiterCommand && $this->contentStart === null
                 && preg_match('/\G[ \t]*DELIMITER[ \t]+(\S+)[^\r\n]*/i', $sql, $match, 0, $i) === 1) {
+                if (! $final && $i + strlen($match[0]) >= $this->length) {
+                    break; // its line may go on
+                }
+
                 $this->delimiter = $match[1];
                 $i += strlen($match[0]);
+                $consumed = $i;
 
                 continue;
             }
@@ -107,6 +136,7 @@ final class SqlSplitter
             if (($this->depth === 0 || $this->delimiter !== ';') && substr_compare($sql, $this->delimiter, $i, strlen($this->delimiter)) === 0) {
                 $this->emit();
                 $i += strlen($this->delimiter);
+                $consumed = $i;
 
                 continue;
             }
@@ -114,9 +144,16 @@ final class SqlSplitter
             $i = $this->token($i);
         }
 
-        $this->emit();
+        if ($final) {
+            $this->emit();
+            $consumed = $this->length;
+        }
 
-        return $this->statements;
+        $statements = $this->statements;
+        $this->statements = [];
+        $this->sql = '';
+
+        return ['statements' => $statements, 'consumed' => $consumed, 'delimiter' => $this->delimiter];
     }
 
     /**

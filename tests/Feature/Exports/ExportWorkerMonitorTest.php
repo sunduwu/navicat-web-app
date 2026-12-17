@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\Exports;
 
 use App\Enums\ExportStatus;
+use App\Enums\ImportStatus;
+use App\Models\DataImport;
 use App\Services\Export\ExportWorkerMonitor;
 use Illuminate\Queue\Events\JobPopping;
 
@@ -42,5 +44,16 @@ class ExportWorkerMonitorTest extends ExportTestCase
 
         $this->travel(2)->minutes();
         $this->assertSame('offline', $this->state()['status']);
+    }
+
+    public function test_a_worker_with_a_running_import_is_busy(): void
+    {
+        foreach ([ImportStatus::Running, ImportStatus::Inspecting] as $status) {
+            $import = DataImport::factory()->create(['status' => $status]);
+            $this->assertSame('offline', $this->state()['status']);
+            $import->forceFill(['heartbeat_at' => now()->subSeconds(30)])->save();
+            $this->assertSame('busy', $this->state()['status']);
+            $import->delete();
+        }
     }
 }

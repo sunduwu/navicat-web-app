@@ -53,6 +53,9 @@ final class XlsxWriter implements RowWriter
 
     private int $replaced = 0;
 
+    /** Values with a carriage return, which readers of the file turn into a line feed. */
+    private int $carriageReturns = 0;
+
     public function __construct(
         private readonly bool $header,
         private readonly string $tempDirectory,
@@ -122,11 +125,24 @@ final class XlsxWriter implements RowWriter
 
     public function warnings(): array
     {
-        return $this->replaced === 0 ? [] : [sprintf(
-            '%s could not be written in Excel and %s replaced by “�”.',
-            $this->replaced === 1 ? '1 character' : number_format($this->replaced).' characters',
-            $this->replaced === 1 ? 'was' : 'were',
-        )];
+        $warnings = [];
+
+        if ($this->replaced > 0) {
+            $warnings[] = sprintf(
+                '%s could not be written in Excel and %s replaced by “�”.',
+                $this->replaced === 1 ? '1 character' : number_format($this->replaced).' characters',
+                $this->replaced === 1 ? 'was' : 'were',
+            );
+        }
+
+        if ($this->carriageReturns > 0) {
+            $warnings[] = sprintf(
+                '%s a carriage return, which Excel and other readers turn into a line break. Export to CSV to keep them.',
+                $this->carriageReturns === 1 ? '1 value holds' : number_format($this->carriageReturns).' values hold',
+            );
+        }
+
+        return $warnings;
     }
 
     private function startSheet(): void
@@ -187,6 +203,7 @@ final class XlsxWriter implements RowWriter
 
         $text = (string) preg_replace('/[\x{FFFE}\x{FFFF}]/u', "\u{FFFD}", $text, count: $count);
         $this->replaced += $count;
+        $this->carriageReturns += str_contains($text, "\r") ? 1 : 0;
 
         return new StringCell($text, null);
     }

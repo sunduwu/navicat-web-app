@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\RowExportInterface;
+use App\Contracts\Database\RowImportInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
@@ -16,6 +17,9 @@ use App\Data\Database\Export\ExportColumn;
 use App\Data\Database\Export\ExportRowStream;
 use App\Data\Database\Export\RawBytes;
 use App\Data\Database\Export\TableStructure;
+use App\Data\Database\Import\ImportBatchResult;
+use App\Data\Database\Import\ImportTable;
+use App\Data\Database\Import\ImportWrite;
 use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\IndexInfo;
@@ -36,6 +40,8 @@ use App\Data\Database\Schema\SchemaApplyResult;
 use App\Data\Database\Schema\SchemaChangePlan;
 use App\Data\Database\Schema\SchemaWarning;
 use App\Data\Database\Schema\TableDefinition;
+use App\Data\Import\DetectedField;
+use App\Data\Import\MissingValue;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DriverFeature;
 use App\Enums\MaintenanceAction;
@@ -43,6 +49,7 @@ use App\Enums\ObjectAction;
 use App\Enums\TableAction;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
+use App\Exceptions\Database\RowRejectedException;
 use App\Support\Sql\CreateStatementHead;
 use Closure;
 use Throwable;
@@ -51,7 +58,7 @@ use Throwable;
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, SchemaEditorInterface
+abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, RowImportInterface, SchemaEditorInterface
 {
     /** @var list<TableInfo> What getTables() reports (any database and schema). */
     public static array $tables = [];
@@ -154,6 +161,43 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     /** @var list<array{string, mixed}> Export calls, in order. */
     public static array $exportLog = [];
 
+    /** @var array<string, ImportTable> Tables an import sees, by name. */
+    public static array $importTables = [];
+
+    /** @var array<string, ImportTable>|null Replaces after a schema plan was applied. */
+    public static ?array $importTablesAfterApply = null;
+
+    /** @var list<array{string, mixed}> Import calls, in order. */
+    public static array $importLog = [];
+
+    /** @var list<list<mixed>> Rows written and committed. */
+    public static array $importedRows = [];
+
+    /** @var list<list<mixed>> Rows written, not committed yet. */
+    public static array $pendingRows = [];
+
+    /**
+     * Decides about each row written: a message rejects it, an exception fails the write.
+     *
+     * @var (Closure(list<mixed>): (string|Throwable|null))|null
+     */
+    public static ?Closure $rowCheck = null;
+
+    /** @var (Closure(list<mixed>): string)|null 'inserted', 'updated' or 'kept'; default inserted. */
+    public static ?Closure $rowOutcome = null;
+
+    public static int $maxBatchRows = 500;
+
+    public static ?Throwable $commitFailure = null;
+
+    /** @var (Closure(): void)|null Runs when an import commits, before anything else. */
+    public static ?Closure $onCommit = null;
+
+    /** Whether the table of the running import can undo its rows (MyISAM cannot). */
+    private static bool $importUndoable = true;
+
+    public static ?Throwable $beginImportFailure = null;
+
     private bool $connected = false;
 
     public static function reset(): void
@@ -189,6 +233,18 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         self::$maintenanceMessages = ['done'];
         self::$exportStreams = [];
         self::$exportLog = [];
+        self::$importTables = [];
+        self::$importTablesAfterApply = null;
+        self::$importLog = [];
+        self::$importedRows = [];
+        self::$pendingRows = [];
+        self::$rowCheck = null;
+        self::$rowOutcome = null;
+        self::$maxBatchRows = 500;
+        self::$commitFailure = null;
+        self::$onCommit = null;
+        self::$importUndoable = true;
+        self::$beginImportFailure = null;
     }
 
     public static function objectKey(ObjectReference $object): string
@@ -198,7 +254,7 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing, DriverFeature::DataExport]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing, DriverFeature::DataExport, DriverFeature::DataImport]);
     }
 
     public function connect(ConnectionConfig $config): void
@@ -414,6 +470,10 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
             self::$definitions = self::$definitionsAfterApply;
         }
 
+        if (self::$importTablesAfterApply !== null && (self::$applyResult === null || self::$applyResult->succeeded)) {
+            self::$importTables = self::$importTablesAfterApply;
+        }
+
         return self::$applyResult ?? new SchemaApplyResult(true, $plan->statements, timeMs: 1.0);
     }
 
@@ -569,6 +629,105 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     public function exportScriptFrame(bool $forQuery = false): array
     {
         return ['header' => ['SET header'], 'footer' => ['SET footer']];
+    }
+
+    public function importTable(TableReference $table): ?ImportTable
+    {
+        $this->ensureConnected();
+        self::$importLog[] = ['table', $table->name];
+
+        return self::$importTables[$table->name] ?? null;
+    }
+
+    public function importColumnType(DetectedField $field): string
+    {
+        return 'fake_'.$field->type->value;
+    }
+
+    public function beginImport(ImportWrite $write): void
+    {
+        $this->ensureConnected();
+        self::$importLog[] = ['begin', $write];
+        self::$importUndoable = $write->table->transactional;
+
+        if (self::$beginImportFailure !== null) {
+            throw self::$beginImportFailure;
+        }
+
+        self::$pendingRows = [];
+    }
+
+    public function insertRows(array $rows): ImportBatchResult
+    {
+        $this->ensureConnected();
+        self::$importLog[] = ['insert', count($rows)];
+        $counts = ['inserted' => 0, 'updated' => 0, 'kept' => 0];
+
+        foreach ($rows as $row) {
+            $row = array_map(static fn (mixed $value): mixed => $value instanceof MissingValue ? 'DEFAULT' : ($value instanceof RawBytes ? '0x'.bin2hex($value->bytes) : $value), $row);
+            $check = self::$rowCheck === null ? null : (self::$rowCheck)($row);
+
+            if ($check instanceof Throwable) {
+                throw $check;
+            }
+
+            if ($check !== null) {
+                throw new RowRejectedException($check);
+            }
+
+            $counts[self::$rowOutcome === null ? 'inserted' : (self::$rowOutcome)($row)]++;
+        }
+
+        foreach ($rows as $row) {
+            self::$pendingRows[] = array_map(static fn (mixed $value): mixed => $value instanceof MissingValue ? 'DEFAULT' : ($value instanceof RawBytes ? '0x'.bin2hex($value->bytes) : $value), $row);
+        }
+
+        return new ImportBatchResult($counts['inserted'], $counts['updated'], $counts['kept']);
+    }
+
+    public function maxBatchRows(): int
+    {
+        return self::$maxBatchRows;
+    }
+
+    public function commitImport(): void
+    {
+        self::$importLog[] = ['commit', null];
+
+        if (self::$onCommit !== null) {
+            (self::$onCommit)();
+        }
+
+        if (self::$commitFailure !== null) {
+            self::$pendingRows = [];
+
+            throw self::$commitFailure;
+        }
+
+        array_push(self::$importedRows, ...self::$pendingRows);
+        self::$pendingRows = [];
+    }
+
+    public function rollBackImport(): void
+    {
+        self::$importLog[] = ['rollback', null];
+
+        if (! self::$importUndoable) {
+            array_push(self::$importedRows, ...self::$pendingRows); // written for good
+        }
+
+        self::$pendingRows = [];
+    }
+
+    public function endImport(): void
+    {
+        self::$importLog[] = ['end', null];
+
+        if (! self::$importUndoable) {
+            array_push(self::$importedRows, ...self::$pendingRows);
+        }
+
+        self::$pendingRows = [];
     }
 
     private function exportStream(string $name): ExportRowStream

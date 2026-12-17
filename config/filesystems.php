@@ -46,6 +46,14 @@ return [
             'report' => false,
         ],
 
+        // Files uploaded for imports: never served, read by the worker, then deleted.
+        'imports' => [
+            'driver' => 'local',
+            'root' => storage_path('app/imports'),
+            'throw' => true,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

@@ -43,6 +43,7 @@ class SqliteDriver extends AbstractPdoDriver
 {
     use SqliteObjectEditing;
     use SqliteRowExport;
+    use SqliteRowImport;
     use SqliteSchemaEditing;
 
     public function type(): DatabaseType
@@ -63,6 +64,7 @@ class SqliteDriver extends AbstractPdoDriver
             DriverFeature::SchemaEditing,
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
+            DriverFeature::DataImport,
         ], 1024);
     }
 

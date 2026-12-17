@@ -164,4 +164,12 @@ final class XlsxWriterTest extends WriterTestCase
         $this->assertSame(['s', "a\u{FFFD}b\u{FFFD}"], $this->cells()['A1']);
         $this->assertSame(['2 characters could not be written in Excel and were replaced by “�”.'], $writer->warnings());
     }
+
+    public function test_carriage_returns_are_counted(): void
+    {
+        $writer = new XlsxWriter(false, $this->directory);
+        $this->write($writer, ['a'], [["a\r\nb"], ["c\rd"], ['e']]);
+
+        $this->assertSame(['2 values hold a carriage return, which Excel and other readers turn into a line break. Export to CSV to keep them.'], $writer->warnings());
+    }
 }

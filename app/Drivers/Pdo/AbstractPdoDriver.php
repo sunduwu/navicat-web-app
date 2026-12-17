@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\ObjectEditorInterface;
 use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\RowExportInterface;
+use App\Contracts\Database\RowImportInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
@@ -53,9 +54,10 @@ use Throwable;
  * is implemented by the concrete driver. Adding a new PDO engine means writing one
  * subclass; existing drivers are not touched.
  */
-abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, SchemaEditorInterface
+abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, RowImportInterface, SchemaEditorInterface
 {
     use PdoRowExport;
+    use PdoRowImport;
 
     protected ?PDO $pdo = null;
 

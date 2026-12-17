@@ -56,6 +56,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
 {
     use PostgreSqlObjectEditing;
     use PostgreSqlRowExport;
+    use PostgreSqlRowImport;
     use PostgreSqlSchemaEditing;
 
     private const CURSOR = 'dbstudio_cursor';
@@ -98,6 +99,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::SchemaEditing,
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
+            DriverFeature::DataImport,
         ], 63);
     }
 

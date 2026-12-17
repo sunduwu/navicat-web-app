@@ -78,6 +78,19 @@ return [
         'requests_per_minute' => (int) env('DB_CONNECTIONS_EXPORT_REQUESTS', 20),
     ],
 
+    // Imports (Phase 7B): per user, per file, and how long files are kept.
+    'imports' => [
+        'max_pending' => (int) env('DB_CONNECTIONS_IMPORT_MAX_PENDING', 3),
+        'max_file_bytes' => (int) env('DB_CONNECTIONS_IMPORT_MAX_FILE_BYTES', 1073741824),
+        // The browser sends files in pieces of this size: keep it under post_max_size.
+        'max_piece_bytes' => (int) env('DB_CONNECTIONS_IMPORT_MAX_PIECE_BYTES', 4194304),
+        'min_free_bytes' => (int) env('DB_CONNECTIONS_IMPORT_MIN_FREE_BYTES', 524288000),
+        'timeout_seconds' => (int) env('DB_CONNECTIONS_IMPORT_TIMEOUT', 3600),
+        'retention_hours' => (int) env('DB_CONNECTIONS_IMPORT_RETENTION_HOURS', 24),
+        'requests_per_minute' => (int) env('DB_CONNECTIONS_IMPORT_REQUESTS', 20),
+        'pieces_per_minute' => (int) env('DB_CONNECTIONS_IMPORT_PIECES', 600),
+    ],
+
     // A reused connection idle for longer than this is pinged before use and reopened if dead.
     'ping_after_idle_seconds' => (int) env('DB_CONNECTIONS_PING_AFTER_IDLE', 30),
 

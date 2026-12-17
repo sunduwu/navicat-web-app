@@ -50,6 +50,7 @@ class MySqlDriver extends AbstractPdoDriver
 {
     use MySqlObjectEditing;
     use MySqlRowExport;
+    use MySqlRowImport;
     use MySqlSchemaEditing;
 
     /** System schemas hidden by default in the explorer. */
@@ -84,6 +85,7 @@ class MySqlDriver extends AbstractPdoDriver
             DriverFeature::SchemaEditing,
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
+            DriverFeature::DataImport,
         ];
 
         if ($this->isMariaDb && $this->serverVersionAtLeast('10.3.0')) {

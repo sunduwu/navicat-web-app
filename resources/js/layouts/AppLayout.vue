@@ -2,6 +2,7 @@
 import { router, usePage } from '@inertiajs/vue3';
 import { onBeforeUnmount, onMounted, watch } from 'vue';
 import ExportDialog from '@/components/export/ExportDialog.vue';
+import ImportWizard from '@/components/import/ImportWizard.vue';
 import MainToolbar from '@/components/layout/MainToolbar.vue';
 import MenuBar from '@/components/layout/MenuBar.vue';
 import OutputPanel from '@/components/layout/OutputPanel.vue';
@@ -11,6 +12,7 @@ import { SHORTCUTS, useAppCommands } from '@/composables/useAppCommands';
 import { useResizable } from '@/composables/useResizable';
 import { useShortcuts } from '@/composables/useShortcuts';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -20,6 +22,7 @@ const layout = useLayoutStore();
 const messages = useMessagesStore();
 const workspace = useWorkspaceStore();
 const exports = useExportsStore();
+const imports = useImportsStore();
 const { commands } = useAppCommands();
 
 const sidebar = useResizable({ storageKey: 'dbstudio.sidebar.width', initial: 280, min: 200, max: 640 });
@@ -75,6 +78,10 @@ onMounted(() => {
         exports.startWatching();
     }
 
+    if (page.props.auth.permissions.includes('data.import')) {
+        imports.startWatching();
+    }
+
     removeExceptionListener = router.on('httpException', (event) => {
         messages.push('error', `Request failed with HTTP ${event.detail.response.status}.`);
     });
@@ -86,6 +93,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     exports.stopWatching();
+    imports.stopWatching();
     removeExceptionListener?.();
     removeNetworkErrorListener?.();
 });
@@ -162,5 +170,6 @@ function onHandleKeydown(event: KeyboardEvent, resizer: typeof sidebar, axis: 'x
         <StatusBar />
         <ContextMenu />
         <ExportDialog v-if="exports.dialog" :target="exports.dialog" @close="exports.closeDialog()" />
+        <ImportWizard v-if="imports.wizard" :target="imports.wizard" @close="imports.closeWizard()" @started="workspace.open('imports')" />
     </div>
 </template>

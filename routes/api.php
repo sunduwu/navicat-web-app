@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
 use App\Http\Controllers\Api\ExplorerController;
 use App\Http\Controllers\Api\ExportController;
+use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\ObjectController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
@@ -14,6 +15,7 @@ use App\Http\Controllers\Api\SchemaController;
 use App\Http\Controllers\Api\TableDataController;
 use App\Models\ConnectionProfile;
 use App\Models\DataExport;
+use App\Models\DataImport;
 use App\Models\QueryHistoryEntry;
 use App\Models\SavedQuery;
 use Illuminate\Support\Facades\Auth;
@@ -48,6 +50,11 @@ Route::bind('savedQuery', static fn (string $value): SavedQuery => SavedQuery::q
     ->firstOrFail());
 
 Route::bind('export', static fn (string $value): DataExport => DataExport::query()
+    ->whereKey($value)
+    ->where('user_id', Auth::id())
+    ->firstOrFail());
+
+Route::bind('import', static fn (string $value): DataImport => DataImport::query()
     ->whereKey($value)
     ->where('user_id', Auth::id())
     ->firstOrFail());
@@ -113,6 +120,9 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         // Background export of a table, chosen rows, several tables or a query result.
         Route::post('exports', [ExportController::class, 'store'])->middleware('throttle:exports')->name('exports.store');
 
+        // Import of a file: begun here, uploaded and run through /imports/{import}.
+        Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:imports')->name('imports.store');
+
         // Database explorer (read-only metadata). Object names are query parameters.
         Route::prefix('explorer')->middleware('throttle:database-metadata')->name('explorer.')->group(function (): void {
             Route::get('databases', [ExplorerController::class, 'databases'])->name('databases');
@@ -133,6 +143,18 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         Route::post('cancel', [ExportController::class, 'cancel'])->middleware('throttle:60,1')->name('exports.cancel');
         Route::get('download', [ExportController::class, 'download'])->middleware('throttle:60,1')->name('exports.download');
         Route::delete('/', [ExportController::class, 'destroy'])->middleware('throttle:60,1')->name('exports.destroy');
+    });
+
+    // The user's own imports. The file arrives in pieces; the worker reads and runs it.
+    Route::get('imports', [ImportController::class, 'index'])->name('imports.index');
+    Route::prefix('imports/{import}')->whereUuid('import')->group(function (): void {
+        Route::get('/', [ImportController::class, 'show'])->middleware('throttle:120,1')->name('imports.show');
+        Route::put('file', [ImportController::class, 'append'])->middleware('throttle:import-pieces')->name('imports.append');
+        Route::post('inspect', [ImportController::class, 'inspect'])->middleware('throttle:imports')->name('imports.inspect');
+        Route::post('start', [ImportController::class, 'start'])->middleware('throttle:60,1')->name('imports.start');
+        Route::post('cancel', [ImportController::class, 'cancel'])->middleware('throttle:60,1')->name('imports.cancel');
+        Route::get('rejected', [ImportController::class, 'rejected'])->middleware('throttle:60,1')->name('imports.rejected');
+        Route::delete('/', [ImportController::class, 'destroy'])->middleware('throttle:60,1')->name('imports.destroy');
     });
 
     // The user's own SQL editor history and saved scripts.

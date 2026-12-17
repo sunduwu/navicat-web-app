@@ -11,6 +11,7 @@ export const routes = {
 
     /** A link the browser follows itself, so the file is never held in memory. */
     exportDownload: (id: string) => `/api/exports/${encodeURIComponent(id)}/download`,
+    importRejected: (id: string) => `/api/imports/${encodeURIComponent(id)}/rejected`,
 
     /** Relative to the API client's base URL (/api). */
     api: {
@@ -43,5 +44,12 @@ export const routes = {
         exports: () => '/exports',
         export: (id: string) => `/exports/${encodeURIComponent(id)}`,
         cancelExport: (id: string) => `/exports/${encodeURIComponent(id)}/cancel`,
+        createImport: (id: number) => `/connections/${encodeURIComponent(String(id))}/imports`,
+        imports: () => '/imports',
+        import: (id: string) => `/imports/${encodeURIComponent(id)}`,
+        importFile: (id: string) => `/imports/${encodeURIComponent(id)}/file`,
+        inspectImport: (id: string) => `/imports/${encodeURIComponent(id)}/inspect`,
+        startImport: (id: string) => `/imports/${encodeURIComponent(id)}/start`,
+        cancelImport: (id: string) => `/imports/${encodeURIComponent(id)}/cancel`,
     },
 } as const;

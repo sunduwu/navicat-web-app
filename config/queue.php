@@ -44,14 +44,14 @@ return [
             'after_commit' => false,
         ],
 
-        // Background exports. retry_after must outlast the longest export: a job handed
+        // Background exports and imports. retry_after must outlast the longest of them: a job handed
         // to a second worker while the first still runs would be a duplicate.
         'exports' => [
             'driver' => env('EXPORT_QUEUE_DRIVER', 'database'),
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => 'exports',
-            'retry_after' => (int) env('DB_CONNECTIONS_EXPORT_TIMEOUT', 3600) + 600,
+            'retry_after' => max((int) env('DB_CONNECTIONS_EXPORT_TIMEOUT', 3600), (int) env('DB_CONNECTIONS_IMPORT_TIMEOUT', 3600)) + 600,
             'after_commit' => true,
         ],
 

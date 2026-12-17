@@ -6,11 +6,13 @@ namespace App\Services\Export;
 
 use App\Contracts\System\ExtensionInspector;
 use App\Enums\ExportStatus;
+use App\Enums\ImportStatus;
 use App\Models\DataExport;
+use App\Models\DataImport;
 use Illuminate\Contracts\Cache\Repository;
 
 /**
- * Whether a queue worker for exports is there, and what its PHP can do. Workers say so
+ * Whether a queue worker for exports and imports is there, and what its PHP can do. Workers say so
  * in the shared cache; the web process only reads it.
  */
 final readonly class ExportWorkerMonitor
@@ -49,7 +51,8 @@ final readonly class ExportWorkerMonitor
             'status' => match (true) {
                 $last !== null && now()->getTimestamp() - $last['at'] <= self::ONLINE_SECONDS => 'online',
                 // It does not look for jobs while it works on one.
-                DataExport::query()->where('status', ExportStatus::Running)->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists() => 'busy',
+                DataExport::query()->where('status', ExportStatus::Running)->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists(),
+                DataImport::query()->whereIn('status', [ImportStatus::Running, ImportStatus::Inspecting])->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists() => 'busy',
                 default => 'offline',
             },
             'extensions' => $last['extensions'] ?? [],

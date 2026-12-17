@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppCommands } from '@/composables/useAppCommands';
 import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ConnectionProfile } from '@/types';
@@ -14,6 +15,9 @@ const permissions = { value: ['data.export'] };
 vi.mock('@inertiajs/vue3', () => ({
     router: { post: vi.fn() },
     usePage: () => ({ props: { auth: { permissions: permissions.value } } }),
+}));
+vi.mock('@/services/imports', () => ({
+    importsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: [] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
 }));
 vi.mock('@/services/exports', () => ({
     exportsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: ['zip'] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
@@ -64,5 +68,49 @@ describe('export commands', () => {
         entry.action!();
 
         expect(useWorkspaceStore().activeTab?.kind).toBe('exports');
+    });
+});
+
+describe('import commands', () => {
+    const database: ExplorerNode = { id: 'd', label: 'shop', kind: 'database', expandable: true, location: { connectionId: 4, database: 'shop' } };
+
+    beforeEach(() => {
+        setActivePinia(createPinia());
+        permissions.value = ['data.import', 'records.modify', 'schema.modify', 'sql.execute'];
+        connection('connected');
+    });
+
+    it('the wizard imports into what is selected in the explorer', () => {
+        expect(useAppCommands().commands.importWizard.unavailable).toContain('Select a table');
+
+        useLayoutStore().explorerSelection = table;
+        const { commands } = useAppCommands();
+        expect(commands.importWizard.unavailable).toBeUndefined();
+        commands.importWizard.run?.();
+        expect(useImportsStore().wizard).toEqual({ kind: 'table', connectionId: 4, database: 'shop', schema: null, table: 'orders' });
+
+        useLayoutStore().explorerSelection = database;
+        useAppCommands().commands.importWizard.run?.();
+        expect(useImportsStore().wizard).toMatchObject({ kind: 'new-table', database: 'shop' });
+    });
+
+    it('is not available for a closed connection, or without the permissions', () => {
+        useLayoutStore().explorerSelection = table;
+        connection('disconnected');
+        expect(useAppCommands().commands.importWizard.unavailable).toContain('open connection');
+
+        connection('connected');
+        permissions.value = ['data.import'];
+        expect(useAppCommands().commands.importWizard.unavailable).toBe('Requires the “Modify records” permission');
+        permissions.value = [];
+        expect(useAppCommands().commands.openImports.unavailable).toContain('Import data');
+    });
+
+    it('opens the Imports tab from the Tools menu', () => {
+        const tools = useAppCommands().menus.value.find((menu) => menu.id === 'tools')!;
+        const entry = tools.items.find((item) => item.type === 'item' && item.label === 'Imports') as MenuActionItem;
+        entry.action!();
+
+        expect(useWorkspaceStore().activeTab?.kind).toBe('imports');
     });
 });

@@ -39,6 +39,7 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
     use ObjectEditingIntegration;
     use RoutineRunIntegration;
     use RowExportIntegration;
+    use RowImportIntegration;
     use SqlExportIntegration;
 
     private ?string $database = null;

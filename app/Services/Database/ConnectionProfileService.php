@@ -12,6 +12,7 @@ use App\Models\ConnectionProfile;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
 use App\Services\Export\ExportService;
+use App\Services\Import\ImportService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use SensitiveParameter;
@@ -39,6 +40,7 @@ final class ConnectionProfileService
         private readonly AuditLogger $audit,
         private readonly MetadataCache $metadataCache,
         private readonly ExportService $exports,
+        private readonly ImportService $imports,
     ) {}
 
     /**
@@ -73,6 +75,7 @@ final class ConnectionProfileService
 
         if ($profile->isDirty(self::TARGET_FIELDS)) {
             $this->exports->cancelForConnection($actor, $profile);
+            $this->imports->cancelForConnection($actor, $profile);
         }
 
         $profile->save();
@@ -105,6 +108,7 @@ final class ConnectionProfileService
     public function delete(User $actor, ConnectionProfile $profile): void
     {
         $this->exports->cancelForConnection($actor, $profile);
+        $this->imports->cancelForConnection($actor, $profile);
         $this->connections->disconnect($profile->connectionKey());
         $this->registry->markDisconnected($actor->id, $profile->id);
 

@@ -18,6 +18,7 @@ import {
     Table2,
     TableProperties,
     Trash2,
+    Upload,
     TriangleAlert,
     Undo2,
     X,
@@ -33,12 +34,14 @@ import { dataApi } from '@/services/data';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { RowFilter, RowsQuery, SortClause, TableLocation, TablePage } from '@/types/data';
 import type { ExportScope, RowKey } from '@/types/exports';
 import type { CellValue, ResultColumnMeta } from '@/types/query';
 import type { WorkspaceTab } from '@/types/workspace';
+import { importHint } from '@/utils/importMenus';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
 
 const props = defineProps<{ tab: WorkspaceTab }>();
@@ -50,6 +53,7 @@ const store = useConnectionsStore();
 const workspace = useWorkspaceStore();
 const messages = useMessagesStore();
 const exports = useExportsStore();
+const imports = useImportsStore();
 const contextMenu = useContextMenu();
 const { openStructure } = useObjectTabs();
 
@@ -59,6 +63,11 @@ const location = computed<TableLocation | null>(() =>
     params.value ? { database: params.value.database, schema: params.value.schema, table: params.value.table } : null,
 );
 const canExport = computed(() => page$.props.auth.permissions.includes('data.export'));
+const importHintText = computed(() => importHint('table', page$.props.auth.permissions));
+
+/** Imports that completed into this table; those since the rows were read offer a refresh. */
+const importCount = computed(() => (params.value ? imports.changes(params.value.connectionId, params.value.database, params.value.schema, params.value.table) : 0));
+const importsSeen = ref(importCount.value);
 
 const data = shallowRef<TablePage | null>(null);
 const loading = ref(false);
@@ -129,6 +138,7 @@ let requestId = 0;
 
 async function load(refresh = false): Promise<void> {
     const target = location.value;
+    importsSeen.value = importCount.value;
 
     if (!params.value || !target) {
         error.value = { code: 'invalid_tab', message: 'This tab no longer points to a valid object. Close it and open the object again.' };
@@ -564,11 +574,28 @@ function onKeydown(event: KeyboardEvent): void {
             >
                 <Download class="size-3.5" /> Export
             </button>
+            <button
+                v-if="!isView && params"
+                type="button"
+                class="flex h-6 items-center gap-1 rounded px-2 hover:bg-hover disabled:opacity-40"
+                :disabled="importHintText !== undefined"
+                :title="importHintText ?? 'Import rows from a file into this table'"
+                @click="imports.openWizard({ kind: 'table', connectionId: params.connectionId, database: params.database, schema: params.schema, table: params.table })"
+            >
+                <Upload class="size-3.5" /> Import
+            </button>
             <span v-if="readOnly && data" class="ml-1 flex items-center gap-1 text-fg-subtle" :title="editing.reason ?? ''">
                 <Lock class="size-3" /> Read-only
             </span>
             <span v-else-if="editing.reason && data" class="ml-1 max-w-80 truncate text-fg-subtle" :title="editing.reason">{{ editing.reason }}</span>
         </div>
+
+        <p v-if="importCount > importsSeen && data" class="flex shrink-0 items-center gap-2 border-b border-line bg-accent/10 px-3 py-1 text-[12px]" role="status" data-testid="imported">
+            Rows were imported into this table since it was read.
+            <button type="button" class="flex h-6 items-center gap-1 rounded border border-line bg-surface px-2 hover:bg-hover" :disabled="locked" @click="refresh">
+                <RefreshCw class="size-3.5" /> Refresh
+            </button>
+        </p>
 
         <FilterBar
             v-if="showFilter && data"

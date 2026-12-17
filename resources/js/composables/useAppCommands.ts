@@ -7,6 +7,7 @@ import {
     Download,
     Eye,
     FileDown,
+    FileUp,
     HardDrive,
     Info,
     Keyboard,
@@ -29,11 +30,13 @@ import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useTheme } from '@/composables/useTheme';
 import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { MenuActionItem, MenuDefinition } from '@/types/menu';
 import type { ExportTarget } from '@/types/exports';
 import { EXPORT_HINT, exportTarget } from '@/utils/exportMenus';
+import { importHint, importTargets } from '@/utils/importMenus';
 import { routes } from '@/utils/routes';
 
 export interface AppCommand {
@@ -86,11 +89,14 @@ export function useAppCommands() {
     const layout = useLayoutStore();
     const connections = useConnectionsStore();
     const exports = useExportsStore();
+    const imports = useImportsStore();
     const theme = useTheme();
     const page = usePage();
     const canManageConnections = page.props.auth?.permissions?.includes('connections.manage') ?? false;
     const canExecuteSql = page.props.auth?.permissions?.includes('sql.execute') ?? false;
-    const canExport = page.props.auth?.permissions?.includes('data.export') ?? false;
+    const permissions: string[] = page.props.auth?.permissions ?? [];
+    const canExport = permissions.includes('data.export');
+    const canImport = permissions.includes('data.import');
     const { openQuery } = useQueryTabs();
 
     /** What the explorer's selection exports, while its connection is open. */
@@ -99,6 +105,14 @@ export function useAppCommands() {
         const profile = node?.location ? connections.byId(node.location.connectionId) : undefined;
 
         return profile?.state.status === 'connected' ? exportTarget(node, profile.supportsSchemas) : null;
+    });
+
+    /** What the explorer's selection imports into (a table, else a new table), while its connection is open. */
+    const importTarget = computed(() => {
+        const node = layout.explorerSelection;
+        const profile = node?.location ? connections.byId(node.location.connectionId) : undefined;
+
+        return profile?.state.status === 'connected' ? (importTargets(node, profile.supportsSchemas)[0] ?? null) : null;
     });
 
     /** A new query tab on the connection and database of the active tab, if it has one. */
@@ -131,7 +145,24 @@ export function useAppCommands() {
         newTable: { id: 'new-table', label: 'New Table', icon: Table2, unavailable: FROM_EXPLORER },
         newView: { id: 'new-view', label: 'New View', icon: Eye, unavailable: FROM_EXPLORER },
         newFunction: { id: 'new-function', label: 'New Function', icon: Braces, unavailable: FROM_EXPLORER },
-        importWizard: { id: 'import', label: 'Import Wizard…', icon: Upload, unavailable: phase(7) },
+        importWizard: {
+            id: 'import',
+            label: 'Import Wizard…',
+            icon: Upload,
+            /** A getter: it depends on what is selected in the explorer. */
+            get unavailable(): string | undefined {
+                if (!canImport) {
+                    return importHint('table', permissions);
+                }
+
+                const target = importTarget.value;
+
+                return target
+                    ? importHint(target.kind, permissions)
+                    : 'Select a table, or the place of its tables (a database or schema), of an open connection in the explorer first';
+            },
+            run: () => importTarget.value && imports.openWizard(importTarget.value),
+        } as AppCommand,
         exportWizard: {
             id: 'export',
             label: 'Export Wizard…',
@@ -152,6 +183,13 @@ export function useAppCommands() {
             icon: FileDown,
             unavailable: canExport ? undefined : EXPORT_HINT,
             run: canExport ? () => workspace.open('exports') : undefined,
+        } as AppCommand,
+        openImports: {
+            id: 'open-imports',
+            label: 'Imports',
+            icon: FileUp,
+            unavailable: canImport ? undefined : importHint('table', []),
+            run: canImport ? () => workspace.open('imports') : undefined,
         } as AppCommand,
         backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },
         restore: { id: 'restore', label: 'Restore…', icon: ArchiveRestore, unavailable: phase(9) },
@@ -295,6 +333,7 @@ export function useAppCommands() {
                 item(commands.importWizard),
                 item(commands.exportWizard),
                 item(commands.openExports),
+                item(commands.openImports),
                 { type: 'separator' },
                 item(commands.backup),
                 item(commands.restore),

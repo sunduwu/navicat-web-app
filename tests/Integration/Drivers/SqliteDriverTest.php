@@ -29,6 +29,7 @@ class SqliteDriverTest extends DriverIntegrationTestCase
 {
     use ObjectEditingIntegration;
     use RowExportIntegration;
+    use RowImportIntegration;
     use SqlExportIntegration;
 
     private ?string $path = null;

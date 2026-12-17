@@ -95,6 +95,13 @@ extension is loaded.
   they depend on the server version.
 - Optional abilities (cancellation, EXPLAIN, DDL generation, backup) come as separate
   interfaces the driver may also implement. Never add them to `DatabaseDriverInterface`.
+- Imports (Phase 7B) use `RowImportInterface` with `DriverFeature::DataImport`: describe a
+  table for an import (`importTable`, including whether it can roll back), suggest a column
+  type for a detected field, then `beginImport` (one transaction), `insertRows` batches of
+  bound values (a batch is all or nothing; a bad batch throws `RowRejectedException` and the
+  import goes on row by row), `commitImport` or `rollBackImport`, and always `endImport`.
+  MySQL and MariaDB run it in strict mode; PostgreSQL moves sequences past imported ids.
+  `Pdo\PdoRowImport` holds what the engines share.
 
 ## Implemented drivers (Phase 2)
 `MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver` and

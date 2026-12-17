@@ -11,6 +11,7 @@ use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Editor\EditorLimits;
 use App\Data\Database\Records\DataLimits;
 use App\Data\Export\ExportLimits;
+use App\Data\Import\ImportLimits;
 use App\Enums\DatabaseType;
 use App\Services\Audit\AuditLogger;
 use App\Services\Database\ConnectionConfigFactory;
@@ -140,6 +141,10 @@ class DatabaseDriverServiceProvider extends ServiceProvider
 
         $this->app->singleton(ExportLimits::class, fn (Application $app): ExportLimits => ExportLimits::fromConfig(
             (array) $this->config($app)->get('database-connections.exports', []),
+        ));
+
+        $this->app->singleton(ImportLimits::class, fn (Application $app): ImportLimits => ImportLimits::fromConfig(
+            (array) $this->config($app)->get('database-connections.imports', []),
         ));
 
         $this->app->singleton(QueryRunRegistry::class, fn (Application $app): QueryRunRegistry => new QueryRunRegistry(

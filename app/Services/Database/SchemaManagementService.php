@@ -7,6 +7,7 @@ namespace App\Services\Database;
 use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\Database\SchemaEditorInterface;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Schema\ReferencingForeignKey;
 use App\Data\Database\Schema\SchemaApplyResult;
 use App\Data\Database\Schema\SchemaChangePlan;
@@ -107,6 +108,42 @@ final class SchemaManagementService
         }
 
         return $this->run($driver, $user, $profile, $desired->table, $current === null ? 'create' : 'alter', $plan);
+    }
+
+    /**
+     * Create a table for an import, on the import's own connection (a worker has no
+     * explorer connection): as apply() does for a new table.
+     *
+     * @throws DatabaseDriverException
+     */
+    public function createForImport(User $user, ConnectionProfile $profile, DatabaseDriverInterface $driver, TableReference $target, TableDefinition $desired, string $planHash): SchemaApplyResult
+    {
+        $driver = $this->asEditor($driver);
+        ['plan' => $plan, 'desired' => $desired] = $this->plan($driver, $profile, null, $target, $desired, null);
+
+        if (! hash_equals($plan->hash(), $planHash)) {
+            throw new SchemaChangeRejectedException('The new table differs from the preview you saw. Start the import again.', 'preview_mismatch');
+        }
+
+        return $this->run($driver, $user, $profile, $desired->table, 'create', $plan);
+    }
+
+    /**
+     * Drop the table an import created, when it is still empty.
+     *
+     * @return bool Whether it was dropped.
+     *
+     * @throws DatabaseDriverException
+     */
+    public function dropEmptyForImport(User $user, ConnectionProfile $profile, DatabaseDriverInterface $driver, TableReference $table): bool
+    {
+        $driver = $this->asEditor($driver);
+
+        if ($driver->readTableDefinition($table) === null || $driver->getTableData($table, new TableDataRequest(perPage: 1))->rows !== []) {
+            return false;
+        }
+
+        return $this->run($driver, $user, $profile, $table, TableAction::Drop->value, $driver->planTableAction($table, TableAction::Drop, null, false))->succeeded;
     }
 
     /**
@@ -290,6 +327,14 @@ final class SchemaManagementService
             $database !== null && $profile->type->databaseBoundConnections() ? $database : null,
         );
 
+        return $this->asEditor($driver);
+    }
+
+    /**
+     * @throws SchemaChangeRejectedException
+     */
+    private function asEditor(DatabaseDriverInterface $driver): DatabaseDriverInterface&SchemaEditorInterface
+    {
         if (! $driver instanceof SchemaEditorInterface || ! $driver->capabilities()->supports(DriverFeature::SchemaEditing)) {
             throw new SchemaChangeRejectedException('The table designer is not available for this database engine yet.', 'unsupported_change');
         }

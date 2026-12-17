@@ -6,8 +6,10 @@ import { useContextMenu } from '@/composables/useContextMenu';
 import type { RowChanges, RowRef } from '@/composables/useRowChanges';
 import { dataApi } from '@/services/data';
 import { ApiError } from '@/services/http';
+import { importsApi } from '@/services/imports';
 import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import { useImportsStore } from '@/stores/imports';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ConnectionProfile } from '@/types';
 import type { TablePage } from '@/types/data';
@@ -15,11 +17,15 @@ import type { MenuActionItem } from '@/types/menu';
 import type { WorkspaceTab } from '@/types/workspace';
 
 vi.mock('@inertiajs/vue3', () => ({
-    usePage: () => ({ props: { auth: { permissions: ['records.modify', 'data.export'] } } }),
+    usePage: () => ({ props: { auth: { permissions: ['records.modify', 'data.export', 'data.import'] } } }),
 }));
 
 vi.mock('@/services/exports', () => ({
     exportsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: ['zip'] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
+}));
+
+vi.mock('@/services/imports', () => ({
+    importsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: [] } })), cancel: vi.fn(), remove: vi.fn() },
 }));
 
 vi.mock('@/services/data', () => ({
@@ -322,6 +328,43 @@ describe('TableDataTab', () => {
 
             expect(items.find((entry) => entry.label === 'CSV')!.disabled).toBe(true);
             expect(items.find((entry) => entry.label === 'All Rows…')!.disabled).toBeFalsy();
+        });
+    });
+
+    describe('import', () => {
+        it('opens the import wizard for the table', async () => {
+            api.rows.mockResolvedValue(page());
+            const wrapper = await mountActive();
+
+            await button(wrapper, 'Import').trigger('click');
+
+            expect(useImportsStore().wizard).toEqual({ kind: 'table', connectionId: 7, database: 'shop', schema: null, table: 'items' });
+        });
+
+        it('offers a refresh when an import into the table completes', async () => {
+            api.rows.mockResolvedValue(page());
+            const wrapper = await mountActive();
+            const imported = (status: string, table = 'items') => ({
+                data: [{ id: 'i1', name: 'items.csv', connectionId: 7, format: 'csv', status, target: { database: 'shop', schema: null, table }, rows: { read: 1, inserted: 1, updated: 0, kept: 0, bad: 0 }, warnings: [], error: null }],
+                worker: { status: 'online', extensions: [] },
+            });
+            const imports = useImportsStore();
+            vi.mocked(importsApi.list).mockResolvedValue(imported('running') as never);
+            await imports.refresh();
+            imports.startWatching();
+            await flushPromises();
+            vi.mocked(importsApi.list).mockResolvedValue(imported('completed') as never);
+            await imports.refresh();
+            await flushPromises();
+            imports.stopWatching();
+
+            expect(wrapper.find('[data-testid="imported"]').text()).toContain('Rows were imported into this table');
+            api.rows.mockClear();
+            await wrapper.find('[data-testid="imported"] button').trigger('click');
+            await flushPromises();
+
+            expect(api.rows).toHaveBeenCalledTimes(1);
+            expect(wrapper.find('[data-testid="imported"]').exists()).toBe(false);
         });
     });
 });

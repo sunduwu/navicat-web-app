@@ -87,6 +87,45 @@ class SqlSplitterTest extends TestCase
         $this->assertSame($expected, self::split($type, $sql));
     }
 
+    public function test_sql_server_scripts_split_only_on_go_lines(): void
+    {
+        $this->assertSame(
+            ['SELECT 1; SELECT 2', 'SELECT 3'],
+            self::split(DatabaseType::SQLServer, "SELECT 1; SELECT 2\nGO\nSELECT 3"),
+        );
+        $this->assertSame(
+            ["CREATE PROCEDURE p AS\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND", 'EXEC p;'],
+            self::split(DatabaseType::SQLServer, "CREATE PROCEDURE p AS\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND\n  go  \r\nEXEC p;\nGO\n"),
+        );
+    }
+
+    public function test_go_that_is_not_a_line_of_its_own_does_not_split(): void
+    {
+        $script = "SELECT 'a\nGO\nb', N'x\nGO\n'\n, [GO]\n-- GO\n/*\nGO\n*/ SELECT 1 AS go\nSELECT 1 GO\nGOTO l";
+
+        $this->assertSame([$script], self::split(DatabaseType::SQLServer, $script));
+    }
+
+    public function test_go_with_a_count_repeats_the_batch(): void
+    {
+        $this->assertSame(
+            ['INSERT INTO t DEFAULT VALUES', 'INSERT INTO t DEFAULT VALUES', 'INSERT INTO t DEFAULT VALUES', 'SELECT 1'],
+            self::split(DatabaseType::SQLServer, "INSERT INTO t DEFAULT VALUES\nGO 3\nSELECT 1\nGO\nGO\n"),
+        );
+    }
+
+    public function test_go_batches_keep_their_lines(): void
+    {
+        $statements = (new SqlSplitter(SqlDialect::for(DatabaseType::SQLServer)))->split("SELECT 1\nGO\n\n  SELECT 2;\n  SELECT 3\nGO");
+
+        $this->assertSame([4, 3, 5, 11], [$statements[1]->startLine, $statements[1]->startColumn, $statements[1]->endLine, $statements[1]->endColumn]);
+    }
+
+    public function test_other_engines_ignore_go(): void
+    {
+        $this->assertSame(["SELECT 1\nGO\nSELECT 2"], self::split(DatabaseType::PostgreSQL, "SELECT 1\nGO\nSELECT 2"));
+    }
+
     public function test_mysql_delimiter_command(): void
     {
         $sql = "DELIMITER \$\$\nCREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND\$\$\nDELIMITER ;\nCALL p();";

@@ -266,6 +266,16 @@ class ExportRunnerTest extends ExportTestCase
         $this->assertSame(['A trigger is missing.', 'A trigger is missing.'], $export->warnings);
     }
 
+    public function test_what_the_snapshot_cannot_promise_is_a_warning(): void
+    {
+        FakeDriver::$exportStreams = ['orders' => [[1]]];
+        FakeDriver::$exportWarnings = ['The rows are read as they are committed.'];
+        $export = $this->runExport($this->export());
+
+        $this->assertEnded($export, ExportStatus::Completed);
+        $this->assertSame(['The rows are read as they are committed.'], $export->warnings);
+    }
+
     public function test_a_query_is_exported_as_inserts(): void
     {
         FakeDriver::$exportStreams['SELECT 1'] = [[1]];

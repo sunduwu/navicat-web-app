@@ -8,6 +8,7 @@ use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\System\ExtensionInspector;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
+use App\Enums\SslMode;
 
 /**
  * Read model describing every target engine and its real runtime availability,
@@ -32,7 +33,10 @@ final class EngineCatalog
      *     extensionLoaded: bool,
      *     driverRegistered: bool,
      *     available: bool,
-     *     plannedPhase: int
+     *     plannedPhase: int,
+     *     sslModes: list<string>,
+     *     sslFiles: bool,
+     *     queryExport: bool
      * }>
      */
     public function all(): array
@@ -52,7 +56,10 @@ final class EngineCatalog
      *     extensionLoaded: bool,
      *     driverRegistered: bool,
      *     available: bool,
-     *     plannedPhase: int
+     *     plannedPhase: int,
+     *     sslModes: list<string>,
+     *     sslFiles: bool,
+     *     queryExport: bool
      * }
      */
     public function describe(DatabaseType $type): array
@@ -75,6 +82,9 @@ final class EngineCatalog
             'driverRegistered' => $driverRegistered,
             'available' => $extensionLoaded && $driverRegistered,
             'plannedPhase' => $type->plannedPhase(),
+            'sslModes' => array_map(static fn (SslMode $mode): string => $mode->value, $type->sslModes()),
+            'sslFiles' => $type->acceptsTlsFiles(),
+            'queryExport' => $type->runsReadOnlyQueries(),
         ];
     }
 }

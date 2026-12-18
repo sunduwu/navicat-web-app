@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace App\Services\Export\Writers;
 
+use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RowExportInterface;
 use App\Data\Database\Export\ExportColumn;
 use App\Data\Database\Export\RawBytes;
+use App\Support\Sql\SqlDialect;
 use Closure;
 
 /**
  * INSERT statements of up to 100 rows and 512 KB (a server may refuse 1 MB), and the other statements of an SQL script. The
- * engine's syntax comes in as functions.
+ * engine's syntax comes in as functions. Where scripts are split on GO lines (SQL Server),
+ * every statement is its own batch.
  */
 final class SqlWriter extends TextRowWriter
 {
@@ -21,6 +25,12 @@ final class SqlWriter extends TextRowWriter
     private string $target = '';
 
     private bool $overrideIdentity = false;
+
+    /** @var array{column: string, on: string, off: string}|null */
+    private ?array $identityInsert = null;
+
+    /** The statement that ends explicit identity values after this table's rows. */
+    private ?string $identityOff = null;
 
     /** @var list<ExportColumn> */
     private array $columns = [];
@@ -34,27 +44,43 @@ final class SqlWriter extends TextRowWriter
     /**
      * @param  Closure(bool|int|float|string|RawBytes|null, ExportColumn): string  $literal
      * @param  Closure(string): string  $quote  Quotes a column name.
+     * @param  bool  $goBatches  End every statement with a GO line.
      */
-    public function __construct(private readonly Closure $literal, private readonly Closure $quote)
+    public function __construct(private readonly Closure $literal, private readonly Closure $quote, private readonly bool $goBatches = false)
     {
         parent::__construct();
+    }
+
+    public static function for(DatabaseDriverInterface&RowExportInterface $driver): self
+    {
+        return new self($driver->exportLiteral(...), $driver->quoteIdentifier(...), SqlDialect::for($driver->type())->goBatches);
     }
 
     /**
      * Where the next table's rows go.
      *
      * @param  string  $target  Quoted table name.
+     * @param  array{column: string, on: string, off: string}|null  $identityInsert  Statements around
+     *                                                                               rows that give the identity column its values (SQL Server).
      */
-    public function insertInto(string $target, bool $overrideIdentity = false): void
+    public function insertInto(string $target, bool $overrideIdentity = false, ?array $identityInsert = null): void
     {
         $this->target = $target;
         $this->overrideIdentity = $overrideIdentity;
+        $this->identityInsert = $identityInsert;
     }
 
     public function startTable(string $name, array $columns): void
     {
         $this->columns = $columns;
         $names = ValueText::uniqueNames(array_map(static fn (ExportColumn $column): string => $column->name, $columns));
+        $this->identityOff = null;
+
+        if ($this->identityInsert !== null && in_array($this->identityInsert['column'], $names, true)) {
+            $this->writeStatements([$this->identityInsert['on']]);
+            $this->identityOff = $this->identityInsert['off'];
+        }
+
         $this->insert = 'INSERT INTO '.$this->target.' ('.implode(', ', array_map($this->quote, $names)).')'
             .($this->overrideIdentity ? ' OVERRIDING SYSTEM VALUE' : '')." VALUES\n";
     }
@@ -77,6 +103,11 @@ final class SqlWriter extends TextRowWriter
     public function endTable(): void
     {
         $this->endStatement();
+
+        if ($this->identityOff !== null) {
+            $this->writeStatements([$this->identityOff]);
+            $this->identityOff = null;
+        }
     }
 
     /**
@@ -87,7 +118,7 @@ final class SqlWriter extends TextRowWriter
         foreach ($statements as $statement) {
             $lastLine = substr($statement, (int) strrpos("\n".$statement, "\n"));
             // A comment at the end would swallow the semicolon.
-            $this->output->write($statement.(str_contains($lastLine, '--') || str_contains($lastLine, '#') ? "\n;\n" : ";\n"));
+            $this->output->write($statement.(str_contains($lastLine, '--') || str_contains($lastLine, '#') ? "\n;\n" : ";\n").($this->goBatches ? "GO\n" : ''));
         }
     }
 
@@ -99,7 +130,7 @@ final class SqlWriter extends TextRowWriter
     private function endStatement(): void
     {
         if ($this->statementRows > 0) {
-            $this->output->write(";\n");
+            $this->output->write($this->goBatches ? ";\nGO\n" : ";\n");
         }
 
         $this->statementRows = $this->statementBytes = 0;

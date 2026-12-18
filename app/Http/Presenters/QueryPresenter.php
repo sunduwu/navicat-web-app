@@ -6,6 +6,7 @@ namespace App\Http\Presenters;
 
 use App\Data\Database\Editor\ScriptRun;
 use App\Data\Database\Editor\StatementOutcome;
+use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\ResultColumn;
 use App\Models\QueryHistoryEntry;
 use App\Models\SavedQuery;
@@ -92,16 +93,21 @@ final class QueryPresenter
             'status' => $outcome->status,
             'timeMs' => round($outcome->executionTimeMs, 2),
             'hasResultSet' => $result?->hasResultSet() ?? false,
-            'columns' => $result === null ? [] : array_map(static fn (ResultColumn $column): array => [
-                'name' => $column->name,
-                'type' => $column->nativeType,
-            ], $result->columns),
+            'columns' => $result === null ? [] : $this->columns($result),
             'rows' => $result->rows ?? [],
             'rowCount' => $result?->rowCount() ?? 0,
             'truncated' => $result->truncated ?? false,
             'rowsOmitted' => $outcome->rowsOmitted,
             'affectedRows' => $result?->affectedRows,
             'messages' => $result->messages ?? [],
+            // Further result sets of the same statement (a SQL Server batch), in order.
+            'moreResults' => array_map(fn (int $position, QueryResult $part): array => [
+                'columns' => $this->columns($part),
+                'rows' => $part->rows,
+                'rowCount' => $part->rowCount(),
+                'truncated' => $part->truncated,
+                'rowsOmitted' => in_array($position, $outcome->omittedParts, true),
+            ], array_keys($result->moreResults ?? []), $result->moreResults ?? []),
             'error' => $outcome->failed() ? [
                 'code' => $outcome->errorCode,
                 'message' => $outcome->errorMessage,
@@ -109,5 +115,16 @@ final class QueryPresenter
                 'engineCode' => $outcome->engineCode,
             ] : null,
         ];
+    }
+
+    /**
+     * @return list<array{name: string, type: string|null}>
+     */
+    private function columns(QueryResult $result): array
+    {
+        return array_map(static fn (ResultColumn $column): array => [
+            'name' => $column->name,
+            'type' => $column->nativeType,
+        ], $result->columns);
     }
 }

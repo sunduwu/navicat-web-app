@@ -16,6 +16,7 @@ use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Metadata\TriggerInfo;
 use App\Data\Database\Query\QueryOptions;
 use App\Drivers\Pdo\AbstractPdoDriver;
+use App\Drivers\Pdo\TlsFiles;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
 use App\Enums\DriverFeature;
@@ -26,7 +27,6 @@ use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\QueryTimeoutException;
-use App\Exceptions\Database\UnsupportedFeatureException;
 use PDO;
 use PDOException;
 use Throwable;
@@ -366,17 +366,97 @@ class MySqlDriver extends AbstractPdoDriver
         );
     }
 
+    /** TLS mode of the connection being opened (for the message of a failed connect). */
+    private ?SslMode $connectingTls = null;
+
     protected function createPdo(ConnectionConfig $config): PDO
     {
-        $this->assertSslSupported($config);
-
         $dsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $config->connectHost(), $config->effectivePort() ?? 3306);
 
         if ($config->database !== null && $config->database !== '') {
             $dsn .= ';dbname='.$this->dsnValue($config->database);
         }
 
-        return new PDO($dsn, $config->username, $config->password(), [
+        $mode = $config->ssl->mode ?? SslMode::Disable;
+        $this->connectingTls = $mode;
+
+        if ($mode === SslMode::Disable) {
+            return $this->openPdo($dsn, $config, []);
+        }
+
+        // mysqlnd reads certificates from files only: they exist while the connection opens.
+        return TlsFiles::with($config->ssl, function (array $files) use ($dsn, $config, $mode): PDO {
+            if ($mode !== SslMode::Prefer) {
+                return $this->openPdo($dsn, $config, $this->tlsOptions($mode, $files));
+            }
+
+            // mysqlnd has no "preferred" TLS: try it, and only a failed handshake falls back.
+            try {
+                return $this->openPdo($dsn, $config, $this->tlsOptions(SslMode::Require, $files));
+            } catch (PDOException $exception) {
+                if (! $this->isTlsRefusal($exception)) {
+                    throw $exception;
+                }
+
+                return $this->openPdo($dsn, $config, []);
+            }
+        });
+    }
+
+    /**
+     * @param  array<int, mixed>  $tls
+     */
+    private function openPdo(string $dsn, ConnectionConfig $config, array $tls): PDO
+    {
+        // mysqlnd also reports TLS failures as PHP warnings; the PDOException carries them.
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            return new PDO($dsn, $config->username, $config->password(), $tls + $this->connectOptions($config));
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * @param  array{ca: string|null, cert: string|null, key: string|null}  $files
+     * @return array<int, mixed>
+     */
+    private function tlsOptions(SslMode $mode, array $files): array
+    {
+        $options = [];
+
+        if ($files['cert'] !== null && $files['key'] !== null) {
+            $options[PDO::MYSQL_ATTR_SSL_CERT] = $files['cert'];
+            $options[PDO::MYSQL_ATTR_SSL_KEY] = $files['key'];
+        }
+
+        if ($mode === SslMode::Require || $mode === SslMode::Prefer) {
+            // Encrypt without checking the certificate; a cipher list is what turns TLS on.
+            return $options + [PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false, PDO::MYSQL_ATTR_SSL_CIPHER => 'DEFAULT'];
+        }
+
+        if ($files['ca'] === null) {
+            throw new ConnectionFailedException('Verifying the server needs its CA certificate. Upload it in the connection settings, or choose another mode.');
+        }
+
+        // Verifying always checks the host name too in mysqlnd (verify_ca is not offered).
+        return $options + [PDO::MYSQL_ATTR_SSL_CA => $files['ca'], PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true];
+    }
+
+    private function isTlsRefusal(PDOException $exception): bool
+    {
+        $code = $this->mysqlErrorNumber($exception);
+
+        return $code === 2006 || $code === 2026 || ($code === 2002 && stripos($exception->getMessage(), 'SSL') !== false);
+    }
+
+    /**
+     * @return array<int, mixed>
+     */
+    private function connectOptions(ConnectionConfig $config): array
+    {
+        return [
             PDO::ATTR_TIMEOUT => $config->connectTimeoutSeconds,
             // One statement per call: never allow "stacked" statements.
             PDO::MYSQL_ATTR_MULTI_STATEMENTS => false,
@@ -386,7 +466,7 @@ class MySqlDriver extends AbstractPdoDriver
             // are still escaped by the client library, never interpolated by us.
             PDO::ATTR_EMULATE_PREPARES => true,
             PDO::MYSQL_ATTR_LOCAL_INFILE => false,
-        ]);
+        ];
     }
 
     protected function afterConnect(ConnectionConfig $config): void
@@ -409,8 +489,14 @@ class MySqlDriver extends AbstractPdoDriver
         $message = $exception->getMessage();
         $code = $this->mysqlErrorNumber($exception);
         $clean = $this->engineMessage($exception);
+        $mode = $this->connectingTls;
 
         return match (true) {
+            $this->isTlsRefusal($exception) && $mode !== null && $mode !== SslMode::Disable => new ConnectionFailedException(
+                in_array($mode, [SslMode::VerifyCa, SslMode::VerifyFull], true)
+                    ? 'The TLS connection failed: the server certificate is not signed by the uploaded CA certificate, or does not name the host. Check the host name and the CA, or whether the server accepts TLS.'
+                    : 'The TLS connection failed: the server does not accept TLS connections.',
+            ),
             in_array($code, [1045, 1044, 1698, 1251], true) => new AuthenticationFailedException($clean),
             $this->looksLikeTimeout($message) => new ConnectionTimeoutException('The database server did not respond before the connection timeout.'),
             $code === 1049 => new ConnectionFailedException($clean),
@@ -637,19 +723,6 @@ class MySqlDriver extends AbstractPdoDriver
     protected function nullableString(mixed $value): ?string
     {
         return $value === null || $value === '' ? null : (string) $value;
-    }
-
-    /**
-     * TLS options for pdo_mysql arrive in Phase 8 (certificate management). Refuse modes
-     * that promise encryption instead of silently connecting in clear text.
-     */
-    private function assertSslSupported(ConnectionConfig $config): void
-    {
-        $mode = $config->ssl->mode ?? SslMode::Disable;
-
-        if (! in_array($mode, [SslMode::Disable, SslMode::Prefer], true)) {
-            throw UnsupportedFeatureException::notYetAvailable('SSL/TLS for MySQL and MariaDB connections', 8);
-        }
     }
 
     /**

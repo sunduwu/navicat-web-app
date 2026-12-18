@@ -92,7 +92,10 @@ describe('StructureTab', () => {
                 { name: 'id', position: 1, dataType: 'integer', nullable: false, default: null, autoIncrement: true, primaryKey: true, length: null, precision: null, scale: null, collation: null, comment: null, generationExpression: null },
                 { name: 'customer_id', position: 2, dataType: 'integer', nullable: true, default: null, autoIncrement: false, primaryKey: false, length: null, precision: null, scale: null, collation: null, comment: null, generationExpression: null },
             ],
-            indexes: [{ name: 'orders_pkey', columns: ['id'], unique: true, primary: true, method: 'btree', predicate: null }],
+            indexes: [
+                { name: 'orders_pkey', columns: ['id'], unique: true, primary: true, method: 'btree', predicate: null, included: [] },
+                { name: 'orders_customer_idx', columns: ['customer_id'], unique: false, primary: false, method: 'NONCLUSTERED', predicate: null, included: ['id'] },
+            ],
             foreignKeys: [
                 { name: 'orders_customer_fk', columns: ['customer_id'], referencedTable: { name: 'customers', schema: 'public', database: null }, referencedColumns: ['id'], onUpdate: 'NO ACTION', onDelete: 'SET NULL' },
             ],
@@ -108,6 +111,7 @@ describe('StructureTab', () => {
 
         await wrapper.find('[data-section="indexes"]').trigger('click');
         expect(wrapper.find('[data-testid="indexes-table"]').text()).toContain('PRIMARY');
+        expect(wrapper.find('[data-testid="indexes-table"]').text()).toContain('customer_id INCLUDE (id)');
 
         await wrapper.find('[data-section="foreignKeys"]').trigger('click');
         await wrapper.find('[data-testid="foreign-keys-table"] button').trigger('click');

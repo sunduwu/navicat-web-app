@@ -20,10 +20,25 @@ final readonly class DataColumn
         public bool $generated,
         /** Holds bytes: shown as binary, not edited as text. */
         public bool $binary,
+        public ?string $collation = null,
+        /** Why the engine does not let the viewer write it (RecordEditorInterface::columnReadOnlyReason()). */
+        public ?string $readOnly = null,
     ) {}
 
     public function writable(): bool
     {
-        return ! $this->generated && ! $this->binary;
+        return ! $this->generated && ! $this->binary && $this->readOnly === null;
+    }
+
+    /**
+     * Why it cannot be written, or null.
+     */
+    public function readOnlyReason(): ?string
+    {
+        return match (true) {
+            $this->generated => 'generated',
+            $this->binary => 'binary',
+            default => $this->readOnly,
+        };
     }
 }

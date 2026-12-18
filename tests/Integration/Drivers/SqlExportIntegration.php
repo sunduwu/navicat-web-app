@@ -11,6 +11,7 @@ use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\SortClause;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Export\SqlExportOptions;
+use App\Enums\DatabaseType;
 use App\Enums\SortDirection;
 use App\Enums\SqlExportContent;
 use App\Services\Export\SqlScript;
@@ -45,7 +46,7 @@ trait SqlExportIntegration
         $driver = $this->driver;
         $this->assertInstanceOf(RowExportInterface::class, $driver);
         $path = (string) tempnam(sys_get_temp_dir(), 'dbs_export_');
-        $writer = new SqlWriter($driver->exportLiteral(...), $driver->quoteIdentifier(...));
+        $writer = SqlWriter::for($driver);
         $driver->beginExport(60);
 
         try {
@@ -111,10 +112,12 @@ trait SqlExportIntegration
      */
     private function allRows(DatabaseDriverInterface $driver, TableReference $table): array
     {
-        if (! $this->isSqlite()) {
-            // The two sessions have different time zones on purpose; compare the moments.
-            $driver->executeQuery($this->isPostgres() ? "SET timezone = 'UTC'" : "SET SESSION time_zone = '+00:00'");
-        }
+        // The two sessions have different time zones on purpose; compare the moments.
+        match ($driver->type()) {
+            DatabaseType::PostgreSQL => $driver->executeQuery("SET timezone = 'UTC'"),
+            DatabaseType::MySQL, DatabaseType::MariaDB => $driver->executeQuery("SET SESSION time_zone = '+00:00'"),
+            default => null,
+        };
 
         $exporter = $this->exporter($driver);
         $exporter->beginExport(30);

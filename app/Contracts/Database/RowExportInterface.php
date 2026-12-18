@@ -39,6 +39,14 @@ interface RowExportInterface
     public function endExport(): void;
 
     /**
+     * What the export's reads cannot promise, in words for the user (SQL Server without
+     * snapshot isolation reads rows as they are committed). Set by beginExport().
+     *
+     * @return list<string>
+     */
+    public function exportWarnings(): array;
+
+    /**
      * The table's rows with the request's columns, filter, search and sort. Its page and
      * row limits are ignored.
      *

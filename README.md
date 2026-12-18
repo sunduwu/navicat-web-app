@@ -2,7 +2,7 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status:** Phases 1 (Foundation) to 7 (Import and Export) are complete; Phase 8 (Advanced engines) is next.
+**Status:** Phases 1 (Foundation) to 7 (Import and Export) are complete. Phase 8 (Advanced engines) is in progress: 8A (SQL Server and SSL certificates) is done; 8B (CockroachDB and SSH tunnels) and 8C (Oracle) are next.
 
 - Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
 - Phase 3 adds the lazily loaded database explorer (databases, schemas, tables, views, procedures, functions, triggers) with a metadata cache and database-wide object search, a Structure tab for columns, indexes and foreign keys, and a Definition tab for routine and trigger source. See [docs/phase-3-database-explorer.md](docs/phase-3-database-explorer.md).
@@ -11,6 +11,7 @@ A browser-based database management workspace inspired by Navicat. See `CLAUDE.m
 - Phase 6A adds the table designer: create, alter, rename, truncate and drop tables; columns, primary key, indexes, foreign keys and options, with an engine-specific SQL preview, destructive-change acknowledgement and stale-structure detection. See [docs/phase-6a-table-designer.md](docs/phase-6a-table-designer.md).
 - Phase 6B adds object management: views, materialized views, procedures, functions and triggers edited as their `CREATE` statement with a checked preview; running routines with bound parameters; and table Analyze, Optimize and Vacuum. See [docs/phase-6b-object-management.md](docs/phase-6b-object-management.md).
 - Phase 7A adds background exports of tables, selected rows, several tables and full query results to CSV, TXT, JSON, XML, SQL and Excel. They need a queue worker: see [docs/phase-7a-export.md](docs/phase-7a-export.md).
+- Phase 8A adds Microsoft SQL Server (2016 SP1 or later) as a full engine, and uploaded TLS certificates (CA, client certificate, key) with verify modes for PostgreSQL, MySQL and MariaDB. SQL Server needs the `pdo_sqlsrv` extension in the web server and the worker: see [docs/phase-8a-sqlserver-ssl.md](docs/phase-8a-sqlserver-ssl.md).
 - Phase 7B adds imports: CSV, TXT, JSON, XML and Excel files into an existing or a new table (column mapping, preview, duplicates, bad rows reported or skipped, rejected rows to download), and SQL files run statement by statement. The same worker reads and imports them: see [docs/phase-7b-import.md](docs/phase-7b-import.md).
 - Verification is still incomplete: MySQL has only been tested against MariaDB 10.1 (no MySQL 8 server is available); PostgreSQL and SQLite are tested against real servers.
 
@@ -39,6 +40,8 @@ php artisan queue:work exports --queue=exports --tries=1 --timeout=0   # in a se
 
 `composer install` needs PHP's `zip` extension. Where `php.ini` does not load it, use `php -d extension=zip` as described in [docs/phase-7a-export.md](docs/phase-7a-export.md#starting-the-worker).
 
+SQL Server connections need `pdo_sqlsrv` in both processes. Load it with `-d extension=pdo_sqlsrv_82_ts_x64` on `artisan serve` and on `queue:work`, as [docs/phase-8a-sqlserver-ssl.md](docs/phase-8a-sqlserver-ssl.md#loading-pdo_sqlsrv) shows.
+
 There is no public registration. To create users:
 
 ```bash
@@ -52,6 +55,7 @@ Roles: `super_admin`, `admin`, `dba`, `developer`, `read_only` (the default).
 ```bash
 php artisan test                        # PHPUnit unit + feature (+ integration, skipped without servers)
 composer test:all                       # all suites with pdo_pgsql loaded (real servers from .env.testing)
+                                        # SQL Server tests also need -d extension=pdo_sqlsrv_82_ts_x64
 vendor/bin/phpstan analyse              # Larastan, level 8
 vendor/bin/pint --test                  # code style
 npm run type-check                      # vue-tsc

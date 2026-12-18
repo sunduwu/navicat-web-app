@@ -5,22 +5,65 @@ declare(strict_types=1);
 namespace App\Data\Database\Connection;
 
 use App\Enums\SslMode;
+use LogicException;
+use SensitiveParameter;
 
 /**
- * TLS settings. Certificate paths point to files managed by the server (uploaded
- * certificates are stored outside the web root from Phase 8); never user-typed paths.
+ * TLS settings: the mode and the uploaded PEM files (content, not paths). Drivers get
+ * file paths only for the duration of a connect, through Drivers\Pdo\TlsFiles.
  */
-final readonly class SslConfig
+final class SslConfig
 {
     public function __construct(
-        public SslMode $mode = SslMode::Prefer,
-        public ?string $caCertificatePath = null,
-        public ?string $clientCertificatePath = null,
-        public ?string $clientKeyPath = null,
+        public readonly SslMode $mode = SslMode::Prefer,
+        #[SensitiveParameter] private readonly ?string $ca = null,
+        #[SensitiveParameter] private readonly ?string $cert = null,
+        #[SensitiveParameter] private readonly ?string $key = null,
     ) {}
 
     public function enabled(): bool
     {
         return $this->mode !== SslMode::Disable;
+    }
+
+    public function ca(): ?string
+    {
+        return $this->ca;
+    }
+
+    public function cert(): ?string
+    {
+        return $this->cert;
+    }
+
+    public function key(): ?string
+    {
+        return $this->key;
+    }
+
+    public function hasFiles(): bool
+    {
+        return $this->ca !== null || $this->cert !== null || $this->key !== null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'mode' => $this->mode,
+            'ca' => $this->ca === null ? null : '[redacted]',
+            'cert' => $this->cert === null ? null : '[redacted]',
+            'key' => $this->key === null ? null : '[redacted]',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException('TLS settings contain keys and must not be serialized.');
     }
 }

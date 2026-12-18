@@ -30,6 +30,7 @@ import { useMessagesStore } from '@/stores/messages';
 import type { DataColumn, SortClause, TableEditing } from '@/types/data';
 import type { MenuEntry } from '@/types/menu';
 import type { CellValue, ResultColumnMeta } from '@/types/query';
+import { columnReadOnlyNote, columnWritable } from '@/utils/dataColumns';
 import { copyValue, displayValue, isBinary, toJson, toTsv } from '@/utils/resultFormat';
 
 ModuleRegistry.registerModules([
@@ -87,9 +88,7 @@ function sameRow(a: RowRef | null, b: RowRef): boolean {
     return a !== null && a.kind === b.kind && (a.kind === 'new' ? b.kind === 'new' && a.id === b.id : b.kind === 'existing' && a.index === b.index);
 }
 
-function writable(column: DataColumn): boolean {
-    return !column.generated && !column.binary;
-}
+const writable = columnWritable;
 
 function canEditCell(row: GridRow | undefined, column: DataColumn): boolean {
     if (!row || !writable(column)) {
@@ -127,8 +126,7 @@ function describe(column: DataColumn): string {
         column.primaryKey ? 'primary key' : null,
         column.autoIncrement ? 'auto-increment' : null,
         column.default !== null ? `default ${column.default}` : null,
-        column.generated ? 'generated (read-only)' : null,
-        column.binary ? 'binary (read-only here)' : null,
+        columnReadOnlyNote(column),
     ]
         .filter((part) => part !== null)
         .join(' · ');

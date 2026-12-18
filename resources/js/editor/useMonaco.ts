@@ -111,7 +111,7 @@ async function provideCompletions(
 
     const text = model.getValue();
     const offset = model.getOffsetAt(position);
-    const bounds = statementBounds(text, offset);
+    const bounds = statementBounds(text, offset, engine);
     const statement = text.slice(bounds.start, bounds.end);
     const context = completionContext(text.slice(bounds.start, offset));
 

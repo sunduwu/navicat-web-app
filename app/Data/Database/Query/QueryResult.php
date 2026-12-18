@@ -21,6 +21,8 @@ final readonly class QueryResult
      * @param  bool  $truncated  True when more rows existed than QueryOptions::$maxRows.
      * @param  int|null  $totalRows  Total matching rows for paginated table data, when requested.
      * @param  list<string>  $messages  Engine notices/warnings (user-safe).
+     * @param  list<QueryResult>  $moreResults  Further result sets of the same statement (a SQL
+     *                                          Server batch), in order; this one is the first.
      */
     public function __construct(
         public array $columns,
@@ -30,6 +32,7 @@ final readonly class QueryResult
         public bool $truncated = false,
         public ?int $totalRows = null,
         public array $messages = [],
+        public array $moreResults = [],
     ) {}
 
     public static function affected(int $affectedRows, float $executionTimeMs): self

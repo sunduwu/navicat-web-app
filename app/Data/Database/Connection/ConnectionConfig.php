@@ -116,7 +116,7 @@ final class ConnectionConfig implements JsonSerializable
         return hash_hmac('sha256', (string) json_encode([
             $this->id, $this->type->value, $this->host, $this->port, $this->username, $this->password,
             $this->database, $this->filePath, $this->connectTimeoutSeconds, $this->queryTimeoutSeconds,
-            $this->ssl, $this->ssh?->__debugInfo(), $this->ssh?->password(), $this->ssh?->privateKey(),
+            $this->ssl?->mode->value, $this->ssl?->ca(), $this->ssl?->cert(), $this->ssl?->key(), $this->ssh?->__debugInfo(), $this->ssh?->password(), $this->ssh?->privateKey(),
             $this->ssh?->passphrase(), $this->options, $this->resolvedAddress,
         ]), $key);
     }

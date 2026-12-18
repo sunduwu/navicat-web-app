@@ -31,6 +31,8 @@ import type { ColumnMeta, DatabaseMeta, ObjectMeta } from '@/types/explorer';
 import type { QueryRun, RunScript, SavedQuery, StatementResult } from '@/types/query';
 import type { WorkspaceTab } from '@/types/workspace';
 import { loadDraft, pruneDrafts, removeDraft, saveDraft } from '@/utils/queryDrafts';
+import { exportsQueryResults } from '@/utils/engines';
+import type { DatabaseEngine } from '@/types';
 
 type Editor = import('@/editor/monaco').editor.IStandaloneCodeEditor;
 
@@ -336,6 +338,9 @@ let timer: number | undefined;
 const lastRun = ref<QueryRun | null>(null);
 /** The text lastRun ran; the editor may have changed since. */
 const lastScript = shallowRef<RunScript | null>(null);
+const enginePage = usePage<{ engines?: DatabaseEngine[] }>();
+/** The script the full result is exported from, where the engine can run it read-only. */
+const exportScript = computed(() => (exportsQueryResults(enginePage.props.engines ?? [], profile.value?.type) ? lastScript.value : null));
 const requestError = ref<{ code: string; message: string } | null>(null);
 /** Where the text sent to the server started in the editor (a selection may start mid-document). */
 let runOrigin = { line: 1, column: 1 };
@@ -849,7 +854,7 @@ const results = useResizable({ storageKey: 'dbstudio.query.resultsHeight', initi
                         :running="running !== null"
                         :elapsed-ms="elapsedMs"
                         :export-name="tab.title"
-                        :script="lastScript"
+                        :script="exportScript"
                         @reveal="reveal"
                     />
                 </div>

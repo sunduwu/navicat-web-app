@@ -34,6 +34,7 @@ use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\BoundStatement;
+use App\Data\Database\Records\DataColumn;
 use App\Data\Database\Records\RowChange;
 use App\Data\Database\Schema\ReferencingForeignKey;
 use App\Data\Database\Schema\SchemaApplyResult;
@@ -102,6 +103,15 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     /** @var list<string> */
     public static array $cancelled = [];
 
+    /** @var array<string, string> What columnReadOnlyReason() answers, by data type. */
+    public static array $readOnlyReasons = [];
+
+    /** @var array<string, string> What valueProblem() answers, by value. */
+    public static array $valueProblems = [];
+
+    /** @var list<array{string, string}> valueProblem() calls: column name and value. */
+    public static array $valueChecks = [];
+
     /** @var list<string> Names getDatabases() reports. */
     public static array $databases = [];
 
@@ -161,6 +171,9 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     /** @var list<array{string, mixed}> Export calls, in order. */
     public static array $exportLog = [];
 
+    /** @var list<string> What exportWarnings() gives. */
+    public static array $exportWarnings = [];
+
     /** @var array<string, ImportTable> Tables an import sees, by name. */
     public static array $importTables = [];
 
@@ -206,6 +219,9 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         self::$executed = [];
         self::$transactionOpen = false;
         self::$cancelled = [];
+        self::$readOnlyReasons = [];
+        self::$valueProblems = [];
+        self::$valueChecks = [];
         self::$databases = [];
         self::$log = [];
         self::$failConnectWith = null;
@@ -233,6 +249,7 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         self::$maintenanceMessages = ['done'];
         self::$exportStreams = [];
         self::$exportLog = [];
+        self::$exportWarnings = [];
         self::$importTables = [];
         self::$importTablesAfterApply = null;
         self::$importLog = [];
@@ -425,6 +442,18 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         return 'PREVIEW '.$this->rowChangeStatement($table, $change)->sql;
     }
 
+    public function columnReadOnlyReason(string $dataType, bool $autoIncrement): ?string
+    {
+        return self::$readOnlyReasons[$dataType] ?? null;
+    }
+
+    public function valueProblem(DataColumn $column, string $value): ?string
+    {
+        self::$valueChecks[] = [$column->name, $value];
+
+        return self::$valueProblems[$value] ?? null;
+    }
+
     public function countRowsWithKey(TableReference $table, array $key, QueryOptions $options): int
     {
         self::$log[] = 'count-key';
@@ -600,6 +629,11 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     public function endExport(): void
     {
         self::$exportLog[] = ['end', null];
+    }
+
+    public function exportWarnings(): array
+    {
+        return self::$exportWarnings;
     }
 
     public function streamTable(TableReference $table, TableDataRequest $request, array $keys = []): ExportRowStream

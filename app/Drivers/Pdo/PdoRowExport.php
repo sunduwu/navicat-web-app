@@ -30,6 +30,9 @@ trait PdoRowExport
     /** The result being read. */
     protected ?PDOStatement $exportStatement = null;
 
+    /** @var list<string> What this export's reads cannot promise. */
+    protected array $exportWarnings = [];
+
     /**
      * Start the read-only transaction and take its snapshot.
      *
@@ -55,6 +58,7 @@ trait PdoRowExport
         $this->endExport();
         $options = new QueryOptions(timeoutSeconds: $timeoutSeconds, readOnly: true);
         $this->exportOptions = $options;
+        $this->exportWarnings = [];
 
         try {
             $this->openSnapshot($options);
@@ -84,6 +88,11 @@ trait PdoRowExport
             $this->exportStatement = null;
             $this->disconnect();
         }
+    }
+
+    public function exportWarnings(): array
+    {
+        return $this->exportWarnings;
     }
 
     public function streamTable(TableReference $table, TableDataRequest $request, array $keys = []): ExportRowStream
@@ -242,7 +251,7 @@ trait PdoRowExport
      * @param  array<array-key, string>  $types  The types of every column of the table, by name.
      * @param  list<scalar|null>  $bindings
      */
-    private function keysCondition(array $keys, array $types, array &$bindings): string
+    protected function keysCondition(array $keys, array $types, array &$bindings): string
     {
         $names = array_map('strval', array_keys($keys[0]));
         $this->assertKnownColumns($names, array_map('strval', array_keys($types)));

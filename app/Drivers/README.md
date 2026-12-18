@@ -103,15 +103,32 @@ extension is loaded.
   MySQL and MariaDB run it in strict mode; PostgreSQL moves sequences past imported ids.
   `Pdo\PdoRowImport` holds what the engines share.
 
-## Implemented drivers (Phase 2)
-`MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver` and
-`SQLite\SqliteDriver`, all built on `Pdo\AbstractPdoDriver`. Each one has a
+## Implemented drivers (Phases 2 and 8A)
+`MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver`,
+`SQLite\SqliteDriver` and `SQLServer\SqlServerDriver` (Phase 8A), all built on
+`Pdo\AbstractPdoDriver`. Each one has a
 real-server contract test in `tests/Integration/Drivers/` (extend
 `DriverIntegrationTestCase`, or `NetworkDriverIntegrationTestCase` for server
 engines). See `docs/phase-2-database-connectivity.md` for engine notes and limitations.
 
+### SQL Server (Phase 8A)
+`SqlServerDriver` uses `pdo_sqlsrv` with MARS off. Its parts sit in traits:
+`SqlServerSchemaEditing` (designer, with `SqlServerSchemaGenerator`),
+`SqlServerObjectEditing` (with `SqlServerObjectPlanner`), `SqlServerRowExport`,
+`SqlServerRowImport`. `SqlServerValues` checks values SQL Server would change without
+an error. Differences the shared code allows for:
+- `QueryOptions::readOnly` is refused (no read-only transaction), and
+  `DatabaseType::runsReadOnlyQueries()` is false, so query exports are refused.
+- A batch is split only on `GO`; every result set is returned (`QueryResult::moreResults`).
+- Export reads use SNAPSHOT where the database allows it, else they warn
+  (`RowExportInterface::exportWarnings()`); SQL files are GO batches (`SqlWriter::for()`).
+- Imports use `SAVE TRANSACTION` (`PdoRowImport::importSavepoint()`), check
+  `XACT_STATE()` after a rejected batch (`afterRejectedBatch()`), and look for values
+  `TRY_CONVERT` refuses before inserting, because a failed conversion ends the whole
+  transaction. See `docs/phase-8a-sqlserver-ssl.md` for the limits.
+
 ## Known limitations
-- SSH tunnels are rejected with "planned for Phase 8"; there is no tunnel provider yet.
+- SSH tunnels are rejected with "planned for Phase 8"; there is no tunnel provider yet (Phase 8B).
 - The manager does not check *who* may use a connection. Callers must authorize the
   saved profile with `ConnectionProfilePolicy` first. `ConnectionProfileService` and
   `DatabaseMetadataService` are the entry points that do this correctly.

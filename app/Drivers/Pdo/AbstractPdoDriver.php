@@ -26,12 +26,15 @@ use App\Data\Database\Query\QueryResult;
 use App\Data\Database\Query\ResultColumn;
 use App\Data\Database\Query\TableDataRequest;
 use App\Data\Database\Records\BoundStatement;
+use App\Data\Database\Records\DataColumn;
 use App\Data\Database\Records\RowChange;
 use App\Data\Database\Schema\SchemaApplyResult;
 use App\Data\Database\Schema\SchemaChangePlan;
 use App\Enums\DriverFeature;
 use App\Enums\FilterOperator;
 use App\Enums\RowChangeType;
+use App\Exceptions\Database\ConnectionFailedException;
+use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\NotConnectedException;
@@ -255,10 +258,10 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
         ['select' => $select, 'where' => $where, 'order' => $order, 'bindings' => $bindings] = $this->tableSelect($table, $request, $this->getColumns($table));
 
         // One row more than the page: "truncated" then means there is a next page.
-        $sql = $select.$where.$order.' LIMIT ? OFFSET ?';
+        [$sql, $pageBindings] = $this->pagedSql($select.$where, $order, $request->perPage + 1, $request->offset());
 
         $options ??= new QueryOptions(maxRows: $request->perPage, timeoutSeconds: $this->config->queryTimeoutSeconds ?? 30);
-        $page = $this->executeQuery($sql, [...$bindings, $request->perPage + 1, $request->offset()], new QueryOptions(
+        $page = $this->executeQuery($sql, [...$bindings, ...$pageBindings], new QueryOptions(
             maxRows: min($request->perPage, $options->maxRows),
             timeoutSeconds: $options->timeoutSeconds,
             readOnly: $options->readOnly,
@@ -282,6 +285,75 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     }
 
     /**
+     * Enforce the connect timeout for the TCP handshake ourselves before handing over to the
+     * client library.
+     *
+     * libpq does not honour connect_timeout on every platform (the libpq 11 bundled with the
+     * Windows PHP builds waits for the OS TCP timeout, ~21 s, on a host that drops packets), and
+     * the ODBC driver of SQL Server retries a refused port for several seconds. A bounded probe
+     * to the same (policy-checked) address makes the timeout reliable everywhere; once the port
+     * answers, the library's own handshake follows. Unix-socket hosts are not probed.
+     *
+     * @throws ConnectionTimeoutException when nothing answers within the timeout
+     * @throws ConnectionFailedException when the connection is refused or the host cannot be resolved
+     */
+    protected function ensureReachable(string $host, int $port, int $timeoutSeconds): void
+    {
+        if ($host === '' || str_starts_with($host, '/')) {
+            return;
+        }
+
+        $address = str_contains($host, ':') ? '['.trim($host, '[]').']' : $host;
+        $errno = 0;
+        $error = '';
+        $socket = @stream_socket_client(
+            sprintf('tcp://%s:%d', $address, $port),
+            $errno,
+            $error,
+            (float) max(1, $timeoutSeconds),
+        );
+
+        $error = (string) $error;
+
+        if (is_resource($socket)) {
+            fclose($socket);
+
+            return;
+        }
+
+        // 10060 = WSAETIMEDOUT, 110 / 60 = ETIMEDOUT on Linux / BSD.
+        if (in_array($errno, [10060, 110, 60], true) || str_contains(strtolower($error), 'timed out')) {
+            throw new ConnectionTimeoutException('The database server did not respond before the connection timeout.');
+        }
+
+        throw new ConnectionFailedException(sprintf(
+            'Could not connect to the server on port %d: %s',
+            $port,
+            $error !== '' ? trim($error) : 'connection failed',
+        ));
+    }
+
+    /**
+     * How a column is read in the data tab: by name, unless the engine shows the type as
+     * text (the expression then keeps the column's name).
+     */
+    protected function selectExpression(ColumnInfo $column): string
+    {
+        return $this->quoteIdentifier($column->name);
+    }
+
+    /**
+     * A page of a SELECT: the SQL with its ORDER BY ('' when unsorted) and the bound
+     * values of the page, after those of the query.
+     *
+     * @return array{string, list<int>}
+     */
+    protected function pagedSql(string $query, string $order, int $limit, int $offset): array
+    {
+        return [$query.$order.' LIMIT ? OFFSET ?', [$limit, $offset]];
+    }
+
+    /**
      * The parts of the SELECT for a table request, without its page.
      *
      * @param  list<ColumnInfo>  $columns  Every column of the table.
@@ -296,6 +368,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
         }
 
         $names = array_map(static fn (ColumnInfo $column): string => $column->name, $columns);
+        $byName = array_combine($names, $columns);
         $selected = $request->columns ?? $names;
         $filtered = array_map(static fn (FilterCondition $condition): string => $condition->column, $request->filter->conditions ?? []);
         $this->assertKnownColumns([...$selected, ...array_map(static fn ($sort) => $sort->column, $request->orderBy), ...$filtered], $names);
@@ -304,7 +377,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
         $where = $this->whereClause($request, array_column($columns, 'dataType', 'name'), $bindings);
 
         return [
-            'select' => 'SELECT '.implode(', ', array_map($this->quoteIdentifier(...), $selected)).' FROM '.$this->qualifiedTableName($table),
+            'select' => 'SELECT '.implode(', ', array_map(fn (string $name): string => $this->selectExpression($byName[$name]), $selected)).' FROM '.$this->qualifiedTableName($table),
             'where' => $where,
             'order' => $request->orderBy === [] ? '' : ' ORDER BY '.implode(', ', array_map(
                 fn ($sort): string => $this->quoteIdentifier($sort->column).' '.$sort->direction->sql(),
@@ -320,7 +393,7 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
      *
      * @throws QueryExecutionException
      */
-    private function assertKnownColumns(array $names, array $columns): void
+    protected function assertKnownColumns(array $names, array $columns): void
     {
         foreach ($names as $name) {
             if (! in_array($name, $columns, true)) {
@@ -346,10 +419,20 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
         return $this->buildRowChange($table, $change, $this->literal(...)).';';
     }
 
+    public function columnReadOnlyReason(string $dataType, bool $autoIncrement): ?string
+    {
+        return null;
+    }
+
+    public function valueProblem(DataColumn $column, string $value): ?string
+    {
+        return null;
+    }
+
     public function countRowsWithKey(TableReference $table, array $key, QueryOptions $options): int
     {
         $bindings = [];
-        $where = $this->keyCondition($key, static function (bool|int|float|string|null $value) use (&$bindings): string {
+        $where = $this->keyCondition($table, $key, static function (bool|int|float|string|null $value) use (&$bindings): string {
             $bindings[] = $value;
 
             return '?';
@@ -907,19 +990,19 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
                     'INSERT INTO %s (%s) VALUES (%s)',
                     $from,
                     implode(', ', array_map($this->quoteIdentifier(...), array_keys($change->values))),
-                    implode(', ', array_map($param, array_values($change->values))),
+                    implode(', ', array_map(fn (string $column, bool|int|float|string|null $value): string => $this->rowChangeValue($table, $column, $value, $param), array_keys($change->values), array_values($change->values))),
                 ),
             RowChangeType::Update => sprintf(
                 'UPDATE %s SET %s WHERE %s',
                 $from,
                 implode(', ', array_map(
-                    fn (string $column, bool|int|float|string|null $value): string => $this->quoteIdentifier($column).' = '.$param($value),
+                    fn (string $column, bool|int|float|string|null $value): string => $this->quoteIdentifier($column).' = '.$this->rowChangeValue($table, $column, $value, $param),
                     array_keys($change->values),
                     array_values($change->values),
                 )),
-                $this->keyCondition($change->key, $param),
+                $this->keyCondition($table, $change->key, $param),
             ),
-            RowChangeType::Delete => sprintf('DELETE FROM %s WHERE %s', $from, $this->keyCondition($change->key, $param)),
+            RowChangeType::Delete => sprintf('DELETE FROM %s WHERE %s', $from, $this->keyCondition($table, $change->key, $param)),
         };
     }
 
@@ -927,15 +1010,30 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
      * @param  array<string, scalar|null>  $key
      * @param  Closure(bool|int|float|string|null): string  $param
      */
-    private function keyCondition(array $key, Closure $param): string
+    private function keyCondition(TableReference $table, array $key, Closure $param): string
     {
         $parts = [];
 
         foreach ($key as $column => $value) {
-            $parts[] = $this->quoteIdentifier((string) $column).($value === null ? ' IS NULL' : ' = '.$param($value));
+            $parts[] = $this->quoteIdentifier((string) $column).($value === null ? ' IS NULL' : ' = '.$this->rowChangeValue($table, (string) $column, $value, $param));
         }
 
         return implode(' AND ', $parts);
+    }
+
+    /**
+     * The SQL for one value of a row change or key: the placeholder (or literal) $param
+     * gives, which an engine may wrap to read the text the same way for every session
+     * (SQL Server: datetime under any DATEFORMAT).
+     *
+     * @param  Closure(bool|int|float|string|null): string  $param
+     *
+     * @throws NotConnectedException
+     * @throws QueryExecutionException
+     */
+    protected function rowChangeValue(TableReference $table, string $column, bool|int|float|string|null $value, Closure $param): string
+    {
+        return $param($value);
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Tests\Feature\Exports;
 use App\Data\Database\Metadata\ColumnInfo;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
+use App\Enums\DatabaseType;
 use App\Enums\ExportFormat;
 use App\Enums\ExportSourceKind;
 use App\Enums\ExportStatus;
@@ -218,6 +219,17 @@ class ExportApiTest extends ExportTestCase
         Gate::before(static fn (User $user, string $ability): ?bool => $ability === 'sql.execute' ? false : null);
         $this->create(['kind' => 'query', 'sql' => 'SELECT 1'])->assertForbidden();
         $this->create()->assertCreated();
+    }
+
+    public function test_query_exports_are_refused_on_sql_server(): void
+    {
+        $this->profile->forceFill(['type' => DatabaseType::SQLServer, 'port' => 1433])->save();
+
+        $this->create(['kind' => 'query', 'sql' => 'SELECT 1'])
+            ->assertUnprocessable()
+            ->assertJsonPath('error.code', 'query_export_unsupported')
+            ->assertJsonPath('error.message', 'Microsoft SQL Server cannot run a statement in read-only mode, so query results cannot be exported. Export the tables instead.');
+        $this->assertSame(0, DataExport::query()->count());
     }
 
     public function test_other_users_exports_do_not_exist(): void

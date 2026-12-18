@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseEngine } from '@/types';
-import { engineStatus } from '@/utils/engines';
+import { engineStatus, exportsQueryResults } from '@/utils/engines';
 
 const engine = (overrides: Partial<DatabaseEngine>): DatabaseEngine => ({
     type: 'mysql',
@@ -14,6 +14,9 @@ const engine = (overrides: Partial<DatabaseEngine>): DatabaseEngine => ({
     driverRegistered: false,
     available: false,
     plannedPhase: 2,
+    sslModes: ['disable', 'prefer'],
+    sslFiles: false,
+    queryExport: true,
     ...overrides,
 });
 
@@ -30,5 +33,19 @@ describe('engineStatus', () => {
 
     it('reports ready engines', () => {
         expect(engineStatus(engine({ driverRegistered: true, available: true })).short).toBe('Ready');
+    });
+});
+
+describe('exportsQueryResults', () => {
+    const engines = [engine({ type: 'mysql' }), engine({ type: 'sqlsrv', label: 'Microsoft SQL Server', queryExport: false })];
+
+    it('offers full query results only where a statement can run read-only', () => {
+        expect(exportsQueryResults(engines, 'mysql')).toBe(true);
+        expect(exportsQueryResults(engines, 'sqlsrv')).toBe(false);
+    });
+
+    it('does not offer them for an engine it does not know', () => {
+        expect(exportsQueryResults(engines, 'oracle')).toBe(false);
+        expect(exportsQueryResults(engines, undefined)).toBe(false);
     });
 });

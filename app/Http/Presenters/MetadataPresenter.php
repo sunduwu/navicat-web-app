@@ -94,6 +94,7 @@ final class MetadataPresenter
                 'primary' => $index->primary,
                 'method' => $index->method,
                 'predicate' => $index->predicate,
+                'included' => $index->included,
             ], $indexes),
             'foreignKeys' => array_map(static fn (ForeignKeyInfo $key): array => [
                 'name' => $key->name,

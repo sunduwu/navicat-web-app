@@ -42,6 +42,7 @@ final class SqlFileReaderTest extends TestCase
                 ."  IF n > 0 THEN SET i = CASE WHEN n > 1 THEN 2 ELSE 1 END; END IF;\n  WHILE i < n DO SET i = i + 1; END WHILE;\nEND;\n"
                 ."CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.a = 1; SET NEW.b = 2; END;\nDELIMITER //\nSELECT 1//\nSELECT 2"],
             'mariadb anonymous block' => [DatabaseType::MariaDB, "BEGIN NOT ATOMIC DECLARE x INT; SET x = 1; SELECT x; END; SELECT 2;\nSELECT \"a;\\\"b\";"],
+            'sql server batches' => [DatabaseType::SQLServer, "SET NOCOUNT ON;\nGO\nCREATE PROCEDURE p AS\nBEGIN\n  SELECT 'x\nGO\n'; SELECT 2;\nEND\ngo 2\n/* GO\n*/ EXEC p\r\nGO\r\nSELECT [GO] FROM t\nGO"],
             'sqlite trigger' => [DatabaseType::SQLite, "CREATE TEMP TRIGGER trg AFTER INSERT ON t BEGIN\n  UPDATE t SET a = CASE WHEN new.a IS NULL THEN 0 ELSE new.a END;\n  DELETE FROM u;\nEND;\nSELECT [a;b] FROM t; SELECT 1"],
         ];
     }

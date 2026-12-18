@@ -42,6 +42,12 @@ final class ConnectionProfilePresenter
             'database' => $profile->database,
             'filePath' => $profile->file_path,
             'sslMode' => $profile->ssl_mode->value,
+            // Uploaded TLS files: described, never returned.
+            'ssl' => [
+                'ca' => $profile->ssl_meta['ca'] ?? null,
+                'cert' => $profile->ssl_meta['cert'] ?? null,
+                'hasKey' => $profile->hasSslKey(),
+            ],
             'connectTimeout' => $profile->connect_timeout,
             'queryTimeout' => $profile->query_timeout,
             'hasPassword' => $profile->hasPassword(),

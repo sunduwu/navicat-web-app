@@ -59,7 +59,7 @@ final readonly class ExportWriterFactory
 
     public function sql(DatabaseDriverInterface&RowExportInterface $driver): SqlWriter
     {
-        return new SqlWriter($driver->exportLiteral(...), $driver->quoteIdentifier(...));
+        return SqlWriter::for($driver);
     }
 
     /**

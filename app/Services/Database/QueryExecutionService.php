@@ -233,13 +233,44 @@ final class QueryExecutionService
                     $rowBudget -= $result->rowCount();
                 }
 
+                // Further result sets of a batch (SQL Server) share the run's budget.
+                $more = [];
+                $omittedParts = [];
+
+                foreach ($result->moreResults as $position => $part) {
+                    if (! $part->hasResultSet()) {
+                        $more[] = $part;
+
+                        continue;
+                    }
+
+                    if ($rowBudget <= 0 || $resultSets >= $this->limits->maxResultSets) {
+                        $more[] = $this->withoutRows($part, true);
+                        $omittedParts[] = $position;
+
+                        continue;
+                    }
+
+                    $resultSets++;
+
+                    if ($part->rowCount() > $rowBudget) {
+                        $part = new QueryResult($part->columns, array_slice($part->rows, 0, $rowBudget), $part->executionTimeMs, $part->affectedRows, true, null, $part->messages);
+                    }
+
+                    $rowBudget -= $part->rowCount();
+                    $more[] = $part;
+                }
+
+                $kept = $rowsOmitted ? $this->withoutRows($result, true) : $result;
+
                 $outcomes[] = new StatementOutcome(
                     $index,
                     $statement,
                     StatementOutcome::SUCCEEDED,
-                    $rowsOmitted ? new QueryResult($result->columns, [], $result->executionTimeMs, $result->affectedRows, true, null, $result->messages) : $result,
+                    new QueryResult($kept->columns, $kept->rows, $kept->executionTimeMs, $kept->affectedRows, $kept->truncated, $kept->totalRows, $kept->messages, $more),
                     executionTimeMs: $result->executionTimeMs,
                     rowsOmitted: $rowsOmitted,
+                    omittedParts: $omittedParts,
                 );
             } catch (DatabaseDriverException $exception) {
                 $wasCancelled = $this->runs->isCancelled($user->id, $request->runId);
@@ -277,6 +308,11 @@ final class QueryExecutionService
             transactionRolledBack: $this->rollBackOpenTransaction($driver),
             readOnly: $options->readOnly,
         );
+    }
+
+    private function withoutRows(QueryResult $result, bool $truncated): QueryResult
+    {
+        return new QueryResult($result->columns, [], $result->executionTimeMs, $result->affectedRows, $truncated, null, $result->messages);
     }
 
     /**

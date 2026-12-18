@@ -36,6 +36,7 @@ function statement(overrides: Partial<StatementResult>): StatementResult {
         rowsOmitted: false,
         affectedRows: null,
         messages: [],
+        moreResults: [],
         error: null,
         ...overrides,
     };
@@ -74,6 +75,37 @@ describe('QueryResults', () => {
 
         expect(wrapper.find('[data-result="1"]').attributes('aria-selected')).toBe('true');
         expect(wrapper.find('[data-testid="export-csv"]').exists()).toBe(true);
+    });
+
+    it('shows every result set of a batch as its own tab', async () => {
+        const wrapper = mount(QueryResults, { props: { ...props, run: null } });
+        const part = { columns: [{ name: 'b', type: 'int' }], rows: [[2], [3]], rowCount: 2, truncated: false, rowsOmitted: false };
+
+        await wrapper.setProps({
+            run: run([
+                statement({
+                    index: 0,
+                    hasResultSet: true,
+                    columns: [{ name: 'a', type: 'int' }],
+                    rows: [[1]],
+                    rowCount: 1,
+                    moreResults: [part, { ...part, rows: [], rowCount: 0, rowsOmitted: true }],
+                }),
+            ]),
+        });
+        await vi.dynamicImportSettled();
+
+        const tabs = wrapper.findAll('[role="tab"][data-result]').map((tab) => tab.attributes('data-result'));
+        expect(tabs).toEqual(['0', '0.1', '0.2', 'messages']);
+        expect(wrapper.find('[data-result="0"]').attributes('aria-selected')).toBe('true');
+
+        await wrapper.find('[data-result="0.1"]').trigger('click');
+        expect(wrapper.findComponent({ name: 'ResultGrid' }).props('rows')).toEqual([[2], [3]]);
+        expect(wrapper.find('[data-result="0.1"]').text()).toContain('2');
+
+        await wrapper.find('[data-result="0.2"]').trigger('click');
+        expect(wrapper.findComponent({ name: 'ResultGrid' }).exists()).toBe(false);
+        expect(wrapper.text()).toContain('This result was not sent');
     });
 
     it('shows the messages, with the error, when a statement failed', async () => {

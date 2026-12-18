@@ -43,6 +43,7 @@ function profile(overrides: Partial<ConnectionProfile> = {}): ConnectionProfile 
         connectTimeout: 10,
         queryTimeout: 30,
         hasPassword: false,
+        ssl: { ca: null, cert: null, hasKey: false },
         state: { status: 'disconnected', connectedAt: null, lastActivityAt: null, serverVersion: null, encrypted: false },
         lastError: null,
         serverVersion: null,

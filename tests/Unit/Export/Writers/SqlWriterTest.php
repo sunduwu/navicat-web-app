@@ -10,11 +10,55 @@ use App\Services\Export\Writers\SqlWriter;
 
 final class SqlWriterTest extends WriterTestCase
 {
-    private function writer(): SqlWriter
+    private function writer(bool $goBatches = false): SqlWriter
     {
         return new SqlWriter(
             static fn (bool|int|float|string|RawBytes|null $value, ExportColumn $column): string => is_string($value) ? "'".$value."'" : (string) json_encode($value),
             static fn (string $name): string => '"'.str_replace('"', '""', $name).'"',
+            $goBatches,
+        );
+    }
+
+    public function test_batches_end_with_go(): void
+    {
+        $writer = $this->writer(goBatches: true);
+        $writer->open($this->path);
+        $writer->writeStatements(['CREATE TABLE t (a int)', 'SELECT 1 -- note']);
+        $writer->insertInto('t');
+        $writer->startTable('t', [new ExportColumn('a')]);
+
+        foreach (range(1, 101) as $n) {
+            $writer->row([$n]);
+        }
+
+        $writer->endTable();
+        $writer->close();
+        $sql = (string) file_get_contents($this->path);
+
+        $this->assertStringStartsWith("CREATE TABLE t (a int);\nGO\nSELECT 1 -- note\n;\nGO\nINSERT INTO t (\"a\") VALUES\n(1),", $sql);
+        $this->assertStringContainsString("(100);\nGO\nINSERT INTO t", $sql);
+        $this->assertStringEndsWith("(101);\nGO\n", $sql);
+    }
+
+    public function test_identity_values_are_switched_on_around_the_rows_that_have_them(): void
+    {
+        $writer = $this->writer(goBatches: true);
+        $writer->open($this->path);
+        $identity = ['column' => 'id', 'on' => 'SET IDENTITY_INSERT t ON', 'off' => 'SET IDENTITY_INSERT t OFF'];
+
+        foreach ([['id', 'a'], ['a']] as $names) {
+            $writer->insertInto('t', identityInsert: $identity);
+            $writer->startTable('t', array_map(static fn (string $name): ExportColumn => new ExportColumn($name), $names));
+            $writer->row(array_fill(0, count($names), 1));
+            $writer->endTable();
+        }
+
+        $writer->close();
+        $this->assertSame(
+            "SET IDENTITY_INSERT t ON;\nGO\nINSERT INTO t (\"id\", \"a\") VALUES\n(1, 1);\nGO\nSET IDENTITY_INSERT t OFF;\nGO\n"
+            ."INSERT INTO t (\"a\") VALUES\n(1);\nGO\n",
+            file_get_contents($this->path),
+            'Only a table whose rows have the identity column switches it on.',
         );
     }
 

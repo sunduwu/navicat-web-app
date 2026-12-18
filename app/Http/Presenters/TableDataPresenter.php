@@ -37,6 +37,8 @@ final class TableDataPresenter
                 'primaryKey' => $column->primaryKey,
                 'generated' => $column->generated,
                 'binary' => $column->binary,
+                // Engine-specific reason it cannot be edited (e.g. "identity"), or null.
+                'readOnly' => $column->readOnly,
             ], $shape->columns),
             // Cells are JSON-safe values (BinaryValue serializes to a typed object).
             'rows' => $page->result->rows,

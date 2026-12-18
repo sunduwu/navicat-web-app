@@ -127,6 +127,8 @@ export interface IndexMeta {
     primary: boolean;
     method: string | null;
     predicate: string | null;
+    /** Non-key columns stored in the index (SQL Server INCLUDE). */
+    included: string[];
 }
 
 export interface ForeignKeyMeta {

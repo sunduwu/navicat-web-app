@@ -45,22 +45,105 @@ const fileBased = computed(() => engine.value?.fileBased ?? false);
 const availableEngines = computed(() => props.engines.filter((candidate) => candidate.available));
 const unavailableEngines = computed(() => props.engines.filter((candidate) => !candidate.available));
 
+const MODE_LABELS: Record<SslModeValue, string> = {
+    prefer: 'Prefer (use TLS when the server offers it)',
+    disable: 'Disable',
+    require: 'Require (encrypt, no certificate check)',
+    verify_ca: 'Verify CA (check the certificate)',
+    verify_full: 'Verify full (check the certificate and host name)',
+};
+
+const MODE_HELP: Record<SslModeValue, string> = {
+    prefer: 'Encrypts when the server offers TLS, otherwise connects in plain text. It checks nothing.',
+    disable: 'Never encrypts.',
+    require: 'Always encrypts and fails if the server has no TLS. It does not check the certificate, so it cannot tell the real server from an impostor.',
+    verify_ca: 'Encrypts and checks that the server certificate was signed by the CA certificate below. It does not check the host name.',
+    verify_full: 'Encrypts, checks the server certificate against the CA, and checks that the certificate names the host name above.',
+};
+
 const sslModes = computed<{ value: SslModeValue; label: string }[]>(() => {
     if (fileBased.value) {
         return [{ value: 'disable', label: 'Not applicable' }];
     }
 
-    const modes: { value: SslModeValue; label: string }[] = [
-        { value: 'prefer', label: 'Prefer (use TLS when the server offers it)' },
-        { value: 'disable', label: 'Disable' },
-    ];
+    const offered = engine.value?.sslModes ?? ['disable'];
+    // The default first: prefer where it exists, require on engines without it (SQL Server).
+    const first = offered.includes('prefer') ? 'prefer' : offered.includes('require') ? 'require' : offered[0];
+    const ordered = [first, ...offered.filter((mode) => mode !== first)].filter((mode): mode is SslModeValue => mode !== undefined);
 
-    if (form.type === 'pgsql') {
-        modes.push({ value: 'require', label: 'Require (encrypt, no certificate check)' });
+    return ordered.map((value) => ({ value, label: MODE_LABELS[value] }));
+});
+
+type TlsField = 'ca' | 'cert' | 'key';
+
+interface TlsChange {
+    action: 'keep' | 'replace' | 'remove';
+    text: string;
+    name: string;
+}
+
+const TLS_FIELDS: { field: TlsField; label: string; accept: string }[] = [
+    { field: 'ca', label: 'CA certificate', accept: '.pem,.crt,.cer' },
+    { field: 'cert', label: 'Client certificate', accept: '.pem,.crt,.cer' },
+    { field: 'key', label: 'Client key', accept: '.pem,.key' },
+];
+
+const MAX_TLS_BYTES = 65536;
+const tls = reactive<Record<TlsField, TlsChange>>(blankTls());
+const tlsErrors = ref<Partial<Record<TlsField, string>>>({});
+const tlsFiles = computed(() => !fileBased.value && (engine.value?.sslFiles ?? false));
+const showTlsFiles = computed(() => tlsFiles.value && form.sslMode !== 'disable');
+const sslHelp = computed(() => (fileBased.value ? '' : MODE_HELP[form.sslMode]));
+
+function blankTls(): Record<TlsField, TlsChange> {
+    return {
+        ca: { action: 'keep', text: '', name: '' },
+        cert: { action: 'keep', text: '', name: '' },
+        key: { action: 'keep', text: '', name: '' },
+    };
+}
+
+/** What is stored for a field, as the dialog may show it (never the content). */
+function storedTls(field: TlsField): string | null {
+    const ssl = editing.value?.ssl;
+
+    if (!ssl) {
+        return null;
     }
 
-    return modes;
-});
+    if (field === 'key') {
+        return ssl.hasKey ? 'A key is stored.' : null;
+    }
+
+    const info = ssl[field];
+
+    return info ? `${info.subject} · expires ${info.expiresAt.slice(0, 10)}` : null;
+}
+
+async function chooseTls(field: TlsField, event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+
+    if (!file) {
+        return;
+    }
+
+    if (file.size > MAX_TLS_BYTES) {
+        tlsErrors.value = { ...tlsErrors.value, [field]: 'The file is larger than 64 KB.' };
+        return;
+    }
+
+    tls[field] = { action: 'replace', text: await file.text(), name: file.name };
+    tlsErrors.value = { ...tlsErrors.value, [field]: undefined };
+}
+
+function removeTls(field: TlsField): void {
+    tls[field] = { action: 'remove', text: '', name: '' };
+}
+
+function keepTls(field: TlsField): void {
+    tls[field] = { action: 'keep', text: '', name: '' };
+}
 
 function blankForm(): FormState {
     return {
@@ -83,6 +166,8 @@ function blankForm(): FormState {
 
 function fill(profile: ConnectionProfile | null): void {
     Object.assign(form, blankForm());
+    Object.assign(tls, blankTls());
+    tlsErrors.value = {};
     errors.value = {};
     generalError.value = null;
     testResult.value = null;
@@ -116,8 +201,9 @@ watch(
             await nextTick();
             nameInput.value?.focus();
         } else {
-            // Do not keep a typed password in memory after closing.
+            // Do not keep a typed password or a chosen key in memory after closing.
             form.password = '';
+            Object.assign(tls, blankTls());
         }
     },
     { immediate: true },
@@ -149,6 +235,16 @@ function payload(forTest: boolean): ConnectionSettingsPayload {
               database: form.database.trim() === '' ? null : form.database.trim(),
               ssl_mode: form.sslMode,
           };
+
+    if (tlsFiles.value) {
+        for (const { field } of TLS_FIELDS) {
+            const change = tls[field];
+
+            if (change.action !== 'keep') {
+                settings[`ssl_${field}`] = change.action === 'replace' ? change.text : null;
+            }
+        }
+    }
 
     settings.connect_timeout = toInt(form.connectTimeout);
     settings.query_timeout = toInt(form.queryTimeout);
@@ -366,10 +462,53 @@ const inputClass =
                             <option v-for="mode in sslModes" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
                         </select>
                         <p v-if="fieldError('ssl_mode')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('ssl_mode') }}</p>
-                        <p v-else class="mt-1 text-[11.5px] text-fg-subtle">
-                            Certificate verification and SSH tunnels arrive in Phase 8.
+                        <p v-if="sslHelp" class="mt-1 text-[11.5px] text-fg-subtle" data-testid="ssl-help">{{ sslHelp }}</p>
+                        <p v-if="!fileBased && !tlsFiles && form.sslMode !== 'disable'" class="mt-1 text-[11.5px] text-fg-subtle">
+                            This engine checks certificates against the trust store of the web server; it takes no uploaded CA file.
                         </p>
+                        <p class="mt-1 text-[11.5px] text-fg-subtle">SSH tunnels arrive in Phase 8B.</p>
                     </div>
+
+                    <template v-if="showTlsFiles">
+                        <template v-for="item in TLS_FIELDS" :key="item.field">
+                            <label :for="`cd-ssl-${item.field}`" class="text-fg-muted">{{ item.label }}</label>
+                            <div>
+                                <p
+                                    v-if="tls[item.field].action === 'keep' && storedTls(item.field)"
+                                    class="mb-1 flex items-center gap-2 text-[11.5px]"
+                                    :data-testid="`ssl-${item.field}-stored`"
+                                >
+                                    <span class="truncate">{{ storedTls(item.field) }}</span>
+                                    <button
+                                        type="button"
+                                        class="text-danger hover:underline"
+                                        :data-testid="`ssl-${item.field}-remove`"
+                                        @click="removeTls(item.field)"
+                                    >
+                                        Remove
+                                    </button>
+                                </p>
+                                <p v-else-if="tls[item.field].action === 'remove'" class="mb-1 flex items-center gap-2 text-[11.5px] text-fg-muted">
+                                    Removed when you save.
+                                    <button type="button" class="hover:underline" @click="keepTls(item.field)">Undo</button>
+                                </p>
+                                <p v-else-if="tls[item.field].action === 'replace'" class="mb-1 flex items-center gap-2 text-[11.5px]">
+                                    <span class="truncate">{{ tls[item.field].name }}</span>
+                                    <button type="button" class="text-fg-muted hover:underline" @click="keepTls(item.field)">Clear</button>
+                                </p>
+                                <input
+                                    :id="`cd-ssl-${item.field}`"
+                                    type="file"
+                                    :accept="item.accept"
+                                    class="block w-full text-[11.5px]"
+                                    @change="chooseTls(item.field, $event)"
+                                />
+                                <p v-if="tlsErrors[item.field] || fieldError(`ssl_${item.field}`)" class="mt-1 text-[11.5px] text-danger">
+                                    {{ tlsErrors[item.field] || fieldError(`ssl_${item.field}`) }}
+                                </p>
+                            </div>
+                        </template>
+                    </template>
                 </section>
 
                 <section class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2 border-t border-line pt-4">

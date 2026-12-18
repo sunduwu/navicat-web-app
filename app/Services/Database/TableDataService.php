@@ -134,6 +134,8 @@ final class TableDataService
             throw new DataRequestRejectedException('Editing rows is not supported for this database engine.', 'editing_unsupported');
         }
 
+        $this->assertValuesKept($driver, $shape, $changes);
+
         if ($dryRun) {
             return ChangeSetResult::preview(array_map(
                 static fn (RowChange $change): string => $driver->rowChangePreview($shape->table, $change),
@@ -177,7 +179,7 @@ final class TableDataService
                 $statement = $driver->rowChangeStatement($shape->table, $change);
 
                 try {
-                    $affected = $driver->executeQuery($statement->sql, $statement->bindings, $options)->affectedRows ?? 0;
+                    $affected = $statement->affectedRows($driver->executeQuery($statement->sql, $statement->bindings, $options)) ?? 0;
                 } catch (QueryExecutionException $exception) {
                     $driver->rollBackTransaction();
 
@@ -275,6 +277,29 @@ final class TableDataService
         }
     }
 
+    /**
+     * Refuse, before anything runs, text the server would store differently (preview
+     * included: it shows what would be applied).
+     *
+     * @param  list<RowChange>  $changes
+     *
+     * @throws DataRequestRejectedException
+     * @throws DatabaseDriverException
+     */
+    private function assertValuesKept(RecordEditorInterface $driver, TableShape $shape, array $changes): void
+    {
+        foreach ($changes as $index => $change) {
+            foreach ($change->values as $name => $value) {
+                $column = $shape->column((string) $name);
+                $problem = $column !== null && is_string($value) ? $driver->valueProblem($column, $value) : null;
+
+                if ($problem !== null) {
+                    throw new DataRequestRejectedException(sprintf('Change %d: column "%s": %s', $index + 1, $name, $problem), 'invalid_changes');
+                }
+            }
+        }
+    }
+
     private function changeProblem(TableShape $shape, RowChange $change): ?string
     {
         if ($change->type !== RowChangeType::Insert) {
@@ -294,7 +319,7 @@ final class TableDataService
             }
 
             if (! $column->writable()) {
-                return sprintf('column "%s" cannot be edited here (%s).', $name, $column->generated ? 'generated' : 'binary');
+                return sprintf('column "%s" cannot be edited here (%s).', $name, $column->readOnlyReason());
             }
         }
 
@@ -317,7 +342,7 @@ final class TableDataService
         $table = new TableReference($table->name, $profile->type->supportsSchemas() ? $table->schema : null, $table->database);
         $driver = $this->driver($profile, $table);
 
-        return [$driver, $this->shape($user, $profile, $table, $refresh, $this->canEditRows($driver))];
+        return [$driver, $this->shape($user, $profile, $table, $refresh, $this->canEditRows($driver) ? $driver : null)];
     }
 
     /**
@@ -332,7 +357,7 @@ final class TableDataService
      * @throws DataRequestRejectedException
      * @throws DatabaseDriverException
      */
-    private function shape(User $user, ConnectionProfile $profile, TableReference $table, bool $refresh, bool $engineEdits): TableShape
+    private function shape(User $user, ConnectionProfile $profile, TableReference $table, bool $refresh, ?RecordEditorInterface $editor): TableShape
     {
         $object = $this->object($user, $profile, $table, $refresh);
         $structure = $object === null ? null : $this->catalog->structure($user, $profile, $table, $refresh);
@@ -350,6 +375,8 @@ final class TableDataService
             primaryKey: (bool) ($column['primaryKey'] ?? false),
             generated: is_string($column['generationExpression'] ?? null) && $column['generationExpression'] !== '',
             binary: PdoValueConverter::isBinaryType((string) $column['dataType']),
+            collation: is_string($column['collation'] ?? null) ? $column['collation'] : null,
+            readOnly: $editor?->columnReadOnlyReason((string) $column['dataType'], (bool) ($column['autoIncrement'] ?? false)),
         ), $structure['columns']));
 
         $kind = (string) $object['kind'];
@@ -360,7 +387,7 @@ final class TableDataService
             $kind,
             $columns,
             $key,
-            $this->editing($user, $kind, $key, $engineEdits),
+            $this->editing($user, $kind, $key, $editor !== null),
             is_int($object['rowEstimate'] ?? null) ? $object['rowEstimate'] : null,
         );
     }

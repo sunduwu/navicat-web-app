@@ -34,6 +34,27 @@ describe('statementBounds', () => {
         expect(sql.slice(statementBounds(sql, cursor).start, statementBounds(sql, cursor).end).trim()).toBe("SELECT ';' FROM t");
         expect(statementBounds(sql, sql.length)).toEqual({ start: sql.lastIndexOf(';') + 1, end: sql.length });
     });
+
+    it('also ends SQL Server statements at GO lines, but not at GO in strings or names', () => {
+        const sql = "SELECT a FROM t\nGO\nSELECT b, 'x\nGO\n', [GO] FROM u\n  go 2\nSELECT c";
+        const around = (cursor: number) => {
+            const bounds = statementBounds(sql, cursor, 'sqlsrv');
+            return sql.slice(bounds.start, bounds.end).trim();
+        };
+
+        expect(around(sql.indexOf('a FROM'))).toBe('SELECT a FROM t');
+        expect(around(sql.indexOf('FROM u'))).toBe("SELECT b, 'x\nGO\n', [GO] FROM u");
+        expect(around(sql.length)).toBe('SELECT c');
+        // Other engines do not know GO.
+        expect(statementBounds(sql, sql.indexOf('a FROM'), 'mysql').end).toBe(sql.length);
+    });
+});
+
+describe('keywordsFor', () => {
+    it('suggests T-SQL words for SQL Server', () => {
+        expect(keywordsFor('sqlsrv')).toEqual(expect.arrayContaining(['TOP', 'NVARCHAR', 'IDENTITY', 'GO', 'MERGE', 'OFFSET', 'FETCH NEXT']));
+        expect(keywordsFor('mysql')).not.toContain('NVARCHAR');
+    });
 });
 
 describe('tableReferences', () => {

@@ -39,7 +39,18 @@ export interface StatementResult {
     rowsOmitted: boolean;
     affectedRows: number | null;
     messages: string[];
+    /** Further result sets of the same statement (a SQL Server batch), in order. */
+    moreResults: ResultPart[];
     error: { code: string; message: string; sqlState: string | null; engineCode: string | null } | null;
+}
+
+/** One more result set of a statement. */
+export interface ResultPart {
+    columns: ResultColumnMeta[];
+    rows: CellValue[][];
+    rowCount: number;
+    truncated: boolean;
+    rowsOmitted: boolean;
 }
 
 export interface QueryRun {

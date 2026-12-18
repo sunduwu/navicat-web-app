@@ -336,6 +336,41 @@ class TableDataApiTest extends TestCase
         $this->assertNotContains('commit', FakeDriver::$log);
     }
 
+    public function test_values_the_engine_would_change_are_refused_before_anything_runs(): void
+    {
+        $this->markConnected();
+        FakeDriver::$valueProblems = ['漢' => '“漢” cannot be stored in a column with collation Latin1_General_CI_AS.'];
+        $changes = ['changes' => [
+            ['type' => 'update', 'key' => ['id' => 1], 'values' => ['note' => 'fine']],
+            ['type' => 'insert', 'values' => ['note' => '漢', 'id' => 3]],
+        ]];
+
+        foreach ([false, true] as $dryRun) {
+            $this->data('changes', $changes + ['dryRun' => $dryRun])->assertUnprocessable()
+                ->assertJsonPath('error.code', 'invalid_changes')
+                ->assertJsonPath('error.message', 'Change 2: column "note": “漢” cannot be stored in a column with collation Latin1_General_CI_AS.');
+        }
+
+        $this->assertSame([], self::executedSql());
+        $this->assertNotContains('begin', FakeDriver::$log);
+        $this->assertSame([['note', 'fine'], ['note', '漢']], array_slice(FakeDriver::$valueChecks, 0, 2), 'Text values are checked in order; the id is not text.');
+    }
+
+    public function test_columns_the_engine_cannot_write_are_read_only(): void
+    {
+        $this->markConnected();
+        FakeDriver::$readOnlyReasons = ['varchar(50)' => 'xml'];
+
+        $this->data('rows')->assertOk()
+            ->assertJsonPath('data.columns.0.readOnly', null)
+            ->assertJsonPath('data.columns.1.readOnly', 'xml');
+
+        $this->data('changes', ['changes' => [['type' => 'update', 'key' => ['id' => 1], 'values' => ['note' => 'x']]]])
+            ->assertUnprocessable()
+            ->assertJsonPath('error.message', 'Change 1: column "note" cannot be edited here (xml).');
+        $this->assertSame([], self::executedSql());
+    }
+
     /**
      * @return array<string, array{array<string, mixed>}>
      */

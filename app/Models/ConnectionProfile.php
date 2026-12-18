@@ -33,6 +33,10 @@ use Illuminate\Support\Carbon;
  * @property string|null $database
  * @property string|null $file_path
  * @property SslMode $ssl_mode
+ * @property string|null $ssl_ca PEM, encrypted at rest
+ * @property string|null $ssl_cert PEM, encrypted at rest
+ * @property string|null $ssl_key PEM, encrypted at rest
+ * @property array{ca?: array<string, string>|null, cert?: array<string, string>|null}|null $ssl_meta
  * @property int $connect_timeout
  * @property int $query_timeout
  * @property string|null $last_error_code
@@ -72,6 +76,9 @@ class ConnectionProfile extends Model
      */
     protected $hidden = [
         'password',
+        'ssl_ca',
+        'ssl_cert',
+        'ssl_key',
     ];
 
     /**
@@ -93,6 +100,10 @@ class ConnectionProfile extends Model
             'ssl_mode' => SslMode::class,
             'port' => 'integer',
             'password' => EncryptedCredential::class,
+            'ssl_ca' => EncryptedCredential::class,
+            'ssl_cert' => EncryptedCredential::class,
+            'ssl_key' => EncryptedCredential::class,
+            'ssl_meta' => 'array',
             'connect_timeout' => 'integer',
             'query_timeout' => 'integer',
             'last_connected_at' => 'datetime',
@@ -116,6 +127,13 @@ class ConnectionProfile extends Model
     public function hasPassword(): bool
     {
         $raw = $this->getAttributes()['password'] ?? null;
+
+        return is_string($raw) && $raw !== '';
+    }
+
+    public function hasSslKey(): bool
+    {
+        $raw = $this->getAttributes()['ssl_key'] ?? null;
 
         return is_string($raw) && $raw !== '';
     }

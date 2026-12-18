@@ -67,11 +67,24 @@ export interface DatabaseEngine {
     driverRegistered: boolean;
     available: boolean;
     plannedPhase: number;
+    /** TLS modes this engine offers, in the server's order. */
+    sslModes: SslModeValue[];
+    /** Whether a CA, client certificate and key can be uploaded. */
+    sslFiles: boolean;
+    /** Whether query results can be exported in full (the statement runs read-only). */
+    queryExport: boolean;
 }
 
 export type ConnectionStatus = 'connected' | 'disconnected';
 
 export type SslModeValue = 'disable' | 'prefer' | 'require' | 'verify_ca' | 'verify_full';
+
+export interface CertificateInfo {
+    subject: string;
+    issuer: string;
+    expiresAt: string;
+    sha256: string;
+}
 
 export interface ConnectionState {
     status: ConnectionStatus;
@@ -104,6 +117,8 @@ export interface ConnectionProfile {
     /** SQLite only: path relative to the server's SQLite directory. */
     filePath: string | null;
     sslMode: SslModeValue;
+    /** Uploaded TLS files: described, never returned. */
+    ssl: { ca: CertificateInfo | null; cert: CertificateInfo | null; hasKey: boolean };
     connectTimeout: number;
     queryTimeout: number;
     hasPassword: boolean;
@@ -143,6 +158,10 @@ export interface ConnectionSettingsPayload {
     database?: string | null;
     file_path?: string | null;
     ssl_mode?: SslModeValue | null;
+    /** PEM text replaces, null removes, absent keeps the stored file. */
+    ssl_ca?: string | null;
+    ssl_cert?: string | null;
+    ssl_key?: string | null;
     connect_timeout?: number | null;
     query_timeout?: number | null;
     connection_id?: number | null;

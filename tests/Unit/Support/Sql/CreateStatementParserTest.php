@@ -70,6 +70,21 @@ final class CreateStatementParserTest extends TestCase
             "-- note\n/* a /* nested */ b */ CREATE /* x */ VIEW /* y */ s.v AS SELECT 1",
             DatabaseObjectType::View, 's', 'v', 's.v', false,
         ];
+        yield 'sql server create or alter proc' => [
+            DatabaseType::SQLServer,
+            "CREATE OR ALTER PROC [dbo].[p]]x] @a int AS\nBEGIN\n  SELECT @a; SELECT 2;\nEND",
+            DatabaseObjectType::Procedure, 'dbo', 'p]x', '[dbo].[p]]x]', true,
+        ];
+        yield 'sql server view with options' => [
+            DatabaseType::SQLServer,
+            'CREATE VIEW dbo.v WITH SCHEMABINDING AS SELECT 1 AS a',
+            DatabaseObjectType::View, 'dbo', 'v', 'dbo.v', false,
+        ];
+        yield 'sql server function' => [
+            DatabaseType::SQLServer,
+            '/* doc */ create function f (@x int) returns table as return (select @x as x)',
+            DatabaseObjectType::Function, null, 'f', 'f', false,
+        ];
     }
 
     #[DataProvider('heads')]
@@ -103,6 +118,9 @@ final class CreateStatementParserTest extends TestCase
         $mysql = $this->parse(DatabaseType::MySQL, 'CREATE DEFINER=CURRENT_USER TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1');
         $this->assertSame(['tr', null, 't'], [$mysql->name, $mysql->triggerTableQualifier, $mysql->triggerTable]);
 
+        $tsql = $this->parse(DatabaseType::SQLServer, 'CREATE OR ALTER TRIGGER [dbo].[tr] ON [dbo].[t] AFTER INSERT, UPDATE AS SET NOCOUNT ON');
+        $this->assertSame(['dbo', 'tr', 'dbo', 't', true], [$tsql->qualifier, $tsql->name, $tsql->triggerTableQualifier, $tsql->triggerTable, $tsql->orReplace]);
+
         $sqlite = $this->parse(DatabaseType::SQLite, 'CREATE TRIGGER "main"."tr" AFTER DELETE ON "t" BEGIN DELETE FROM x; UPDATE y SET a = 1; END');
         $this->assertSame(['main', 'tr', 't'], [$sqlite->qualifier, $sqlite->name, $sqlite->triggerTable]);
     }
@@ -129,6 +147,10 @@ final class CreateStatementParserTest extends TestCase
         yield 'statement after a compound body' => [DatabaseType::MySQL, 'CREATE PROCEDURE p() BEGIN SELECT 1; END; SELECT 2'];
         yield 'three-part name' => [DatabaseType::PostgreSQL, 'CREATE VIEW a.b.c AS SELECT 1'];
         yield 'trigger without a table' => [DatabaseType::PostgreSQL, 'CREATE TRIGGER t BEFORE INSERT'];
+        yield 'sql server second batch' => [DatabaseType::SQLServer, "CREATE VIEW v AS SELECT 1\nGO\nDROP TABLE t"];
+        yield 'or alter outside sql server' => [DatabaseType::PostgreSQL, 'CREATE OR ALTER VIEW s.v AS SELECT 1'];
+        yield 'proc outside sql server' => [DatabaseType::MySQL, 'CREATE PROC p() SELECT 1'];
+        yield 'sql server table' => [DatabaseType::SQLServer, 'CREATE TABLE t (a int)'];
     }
 
     #[DataProvider('smuggled')]

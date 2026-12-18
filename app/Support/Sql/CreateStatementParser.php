@@ -65,7 +65,8 @@ final class CreateStatementParser
         $orReplace = false;
 
         if ($this->keyword('OR')) {
-            if (! $this->keyword('REPLACE')) {
+            // T-SQL: CREATE OR ALTER keeps the object (and its permissions) when it exists.
+            if (! $this->keyword('REPLACE') && ! ($this->dialect->transactSql && $this->keyword('ALTER'))) {
                 throw self::invalid(self::EXPECTED);
             }
 
@@ -118,6 +119,11 @@ final class CreateStatementParser
                 case 'VIEW':
                     $this->pos = $this->after;
                     $kind = DatabaseObjectType::View;
+                    break;
+                case 'PROC':
+                    $this->require($this->dialect->transactSql);
+                    $this->pos = $this->after;
+                    $kind = DatabaseObjectType::Procedure;
                     break;
                 case 'PROCEDURE':
                     $this->pos = $this->after;
@@ -351,7 +357,8 @@ final class CreateStatementParser
             }
 
             if ($char === $close) {
-                if ($close !== ']' && $this->pos + 1 < $this->length && $this->sql[$this->pos + 1] === $close) {
+                // ]] is an escaped ] in T-SQL; SQLite's [name] has no escape.
+                if (($close !== ']' || $this->dialect->transactSql) && $this->pos + 1 < $this->length && $this->sql[$this->pos + 1] === $close) {
                     $value .= $close;
                     $this->pos += 2;
 

@@ -79,21 +79,37 @@ export function maskLiterals(text: string): string {
     return out;
 }
 
-/** The start and end offsets of the statement around `offset` (split on top-level ';'). */
-export function statementBounds(text: string, offset: number): { start: number; end: number } {
+/**
+ * The start and end offsets of the statement around `offset`: split on top-level ';' and,
+ * for SQL Server, also on lines that hold only GO [count] (its batch separator).
+ */
+export function statementBounds(text: string, offset: number, engine?: string | null): { start: number; end: number } {
     const masked = maskLiterals(text);
-    let start = 0;
+    // [start, end) of every separator, in text order.
+    const separators: [number, number][] = [];
 
-    for (let i = Math.min(offset, masked.length) - 1; i >= 0; i--) {
-        if (masked[i] === ';') {
-            start = i + 1;
-            break;
+    for (let i = masked.indexOf(';'); i !== -1; i = masked.indexOf(';', i + 1)) {
+        separators.push([i, i + 1]);
+    }
+
+    if (canonical(engine) === 'sqlserver') {
+        for (const match of masked.matchAll(/^[ \t]*GO(?:[ \t]+\d+)?[ \t]*$/gim)) {
+            separators.push([match.index, match.index + match[0].length]);
         }
     }
 
-    const nextSemicolon = masked.indexOf(';', offset);
+    let start = 0;
+    let end = text.length;
 
-    return { start, end: nextSemicolon === -1 ? text.length : nextSemicolon };
+    for (const [from, to] of separators) {
+        if (from < offset && to <= offset) {
+            start = Math.max(start, to);
+        } else if (from >= offset) {
+            end = Math.min(end, from);
+        }
+    }
+
+    return { start, end };
 }
 
 const IDENT = String.raw`(?:\x60[^\x60]+\x60|"[^"]+"|\[[^\]]+\]|[A-Za-z_À-￿][\w$À-￿]*)`;
@@ -251,6 +267,14 @@ const ENGINE_KEYWORDS: Record<string, string[]> = {
         'MATERIALIZED', 'REFRESH', 'VACUUM', 'ANALYZE', 'LATERAL', 'FILTER', 'DO', 'LANGUAGE', 'PLPGSQL', 'ON CONFLICT',
         'DO NOTHING', 'DO UPDATE', 'NOW', 'STRING_AGG', 'ARRAY_AGG', 'JSONB', 'JSON', 'TEXT', 'INTEGER', 'BIGINT',
         'NUMERIC', 'BOOLEAN', 'TIMESTAMPTZ', 'UUID', 'INTERVAL', 'SET search_path', 'SHOW', 'START TRANSACTION',
+    ],
+    sqlserver: [
+        'TOP', 'GO', 'NVARCHAR', 'NCHAR', 'VARCHAR(MAX)', 'NVARCHAR(MAX)', 'DATETIME2', 'DATETIMEOFFSET', 'SMALLDATETIME',
+        'UNIQUEIDENTIFIER', 'BIT', 'MONEY', 'ROWVERSION', 'IDENTITY', 'OFFSET', 'FETCH NEXT', 'ROWS ONLY', 'MERGE', 'OUTPUT',
+        'WITH (NOLOCK)', 'CROSS APPLY', 'OUTER APPLY', 'PIVOT', 'UNPIVOT', 'EXEC', 'EXECUTE', 'DECLARE', 'SET NOCOUNT ON',
+        'BEGIN TRY', 'END TRY', 'BEGIN CATCH', 'END CATCH', 'THROW', 'RAISERROR', 'PRINT', 'CREATE OR ALTER', 'GETDATE()',
+        'SYSDATETIME()', 'NEWID()', 'ISNULL', 'COALESCE', 'IIF', 'TRY_CAST', 'TRY_CONVERT', 'CONVERT', 'STRING_AGG',
+        'SCOPE_IDENTITY()', '@@ROWCOUNT', '@@TRANCOUNT', 'NOCOUNT', 'IDENTITY_INSERT', 'CLUSTERED', 'NONCLUSTERED', 'INCLUDE',
     ],
     sqlite: [
         'PRAGMA', 'AUTOINCREMENT', 'WITHOUT ROWID', 'GLOB', 'REPLACE', 'IFNULL', 'INTEGER', 'TEXT', 'REAL', 'BLOB',

@@ -52,7 +52,7 @@ final readonly class SqlScript
 
         if ($content->hasData()) {
             foreach ($tables as $index => $table) {
-                $this->writer->insertInto($structures[$index]->target, $structures[$index]->overridingSystemValue);
+                $this->writer->insertInto($structures[$index]->target, $structures[$index]->overridingSystemValue, $structures[$index]->identityInsert);
                 $writeRows($table, $structures[$index]);
             }
 

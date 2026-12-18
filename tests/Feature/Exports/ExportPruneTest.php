@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Exports;
 
+use App\Drivers\Pdo\TlsFiles;
 use App\Enums\ExportStatus;
 use App\Models\DataExport;
 use Illuminate\Console\Scheduling\Event;
@@ -74,5 +75,25 @@ class ExportPruneTest extends ExportTestCase
         $commands = array_map(static fn (Event $event): string => (string) $event->command, $this->app->make(Schedule::class)->events());
 
         $this->assertNotSame([], array_filter($commands, static fn (string $command): bool => str_contains($command, 'exports:prune')));
+    }
+
+    public function test_tls_files_left_by_a_crashed_connect_are_removed(): void
+    {
+        $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'dbstudio_it_tls_'.bin2hex(random_bytes(4));
+        mkdir($directory);
+        TlsFiles::useDirectory($directory);
+
+        try {
+            file_put_contents($directory.'/old.pem', 'x');
+            touch($directory.'/old.pem', time() - 600);
+
+            Artisan::call('exports:prune');
+
+            $this->assertFileDoesNotExist($directory.'/old.pem');
+        } finally {
+            TlsFiles::useDirectory(null);
+            @array_map('unlink', glob($directory.'/*') ?: []);
+            @rmdir($directory);
+        }
     }
 }

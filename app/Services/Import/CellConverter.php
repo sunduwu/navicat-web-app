@@ -6,6 +6,7 @@ namespace App\Services\Import;
 
 use App\Data\Database\Export\RawBytes;
 use App\Data\Database\Import\ImportColumn;
+use App\Drivers\SQLServer\SqlServerValues;
 use App\Enums\DatabaseType;
 use App\Enums\ImportDateOrder;
 use App\Enums\ImportValueKind;
@@ -45,7 +46,7 @@ final readonly class CellConverter
             $value = mb_check_encoding($value->bytes, 'UTF-8') ? $value->bytes : throw new ValueRejected('The value is bytes, not text (UTF-8).');
         }
 
-        return match ($column->kind) {
+        $converted = match ($column->kind) {
             ImportValueKind::Integer => $this->integer($value, $column),
             ImportValueKind::Decimal => $this->decimal($value, $column->scale),
             ImportValueKind::Float => $this->float($value),
@@ -54,6 +55,18 @@ final readonly class CellConverter
             ImportValueKind::Binary => self::bytes($value),
             ImportValueKind::Text, ImportValueKind::Other => is_bool($value) ? ($value ? 'true' : 'false') : $value,
         };
+
+        // What SQL Server would store changed, without an error: text outside the column's
+        // code page, datetime milliseconds, money beyond four decimals.
+        if ($this->engine === DatabaseType::SQLServer && is_string($converted)) {
+            $problem = SqlServerValues::check($converted, $column->dataType, $column->collation, $column->codePage);
+
+            if ($problem !== null) {
+                throw new ValueRejected($problem);
+            }
+        }
+
+        return $converted;
     }
 
     private function integer(string|bool|RawBytes $value, ImportColumn $column): int|string
@@ -164,7 +177,8 @@ final readonly class CellConverter
         if ($column->kind === ImportValueKind::DateTime
             && preg_match('/\d:\d\d(?::\d\d(?:\.\d+)?)?\s*(?:Z|[+-]\d\d(?::?\d\d)?)$/iD', $text) === 1
             && ! str_contains(strtolower($column->dataType), 'with time zone')
-            && ! str_starts_with(strtolower($column->dataType), 'timestamptz')) {
+            && ! str_starts_with(strtolower($column->dataType), 'timestamptz')
+            && ! str_starts_with(strtolower($column->dataType), 'datetimeoffset')) {
             throw new ValueRejected(self::quote($value).' has a time zone, which this column does not keep.');
         }
     }

@@ -18,6 +18,7 @@ use App\Data\Database\Metadata\TriggerInfo;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Query\QueryResult;
 use App\Drivers\Pdo\AbstractPdoDriver;
+use App\Drivers\Pdo\TlsFiles;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
 use App\Enums\DriverFeature;
@@ -28,7 +29,6 @@ use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
-use App\Exceptions\Database\UnsupportedFeatureException;
 use App\Support\Sql\PdoPlaceholderEscaper;
 use App\Support\Sql\SqlDialect;
 use App\Support\Sql\SqlSplitter;
@@ -461,64 +461,20 @@ class PostgreSqlDriver extends AbstractPdoDriver
             'application_name' => 'dbstudio',
         ];
 
-        $parts += $this->sslParameters($config);
-
         $this->ensureReachable($parts['host'], (int) $parts['port'], $config->connectTimeoutSeconds);
 
-        $dsn = 'pgsql:'.implode(';', array_map(
-            fn (string $key, string $value): string => $key.'='.$this->conninfoValue($value),
-            array_keys($parts),
-            $parts,
-        ));
+        // libpq reads certificates from files only: they exist while the connection opens.
+        return TlsFiles::with($config->ssl, function (array $files) use ($parts, $config): PDO {
+            $parts += $this->sslParameters($config, $files);
 
-        return new PDO($dsn, $config->username, $config->password());
-    }
+            $dsn = 'pgsql:'.implode(';', array_map(
+                fn (string $key, string $value): string => $key.'='.$this->conninfoValue($value),
+                array_keys($parts),
+                $parts,
+            ));
 
-    /**
-     * Enforce the connect timeout for the TCP handshake ourselves before handing over to libpq.
-     *
-     * libpq does not honour connect_timeout on every platform: the libpq 11 bundled with the
-     * Windows PHP builds waits for the OS TCP timeout (~21 s) on a host that drops packets.
-     * A bounded probe to the same (policy-checked) address makes the timeout reliable everywhere;
-     * once the port answers, libpq's own handshake follows. Unix-socket hosts are not probed.
-     *
-     * @throws ConnectionTimeoutException when nothing answers within the timeout
-     * @throws ConnectionFailedException when the connection is refused or the host cannot be resolved
-     */
-    private function ensureReachable(string $host, int $port, int $timeoutSeconds): void
-    {
-        if ($host === '' || str_starts_with($host, '/')) {
-            return;
-        }
-
-        $address = str_contains($host, ':') ? '['.trim($host, '[]').']' : $host;
-        $errno = 0;
-        $error = '';
-        $socket = @stream_socket_client(
-            sprintf('tcp://%s:%d', $address, $port),
-            $errno,
-            $error,
-            (float) max(1, $timeoutSeconds),
-        );
-
-        $error = (string) $error;
-
-        if (is_resource($socket)) {
-            fclose($socket);
-
-            return;
-        }
-
-        // 10060 = WSAETIMEDOUT, 110 / 60 = ETIMEDOUT on Linux / BSD.
-        if (in_array($errno, [10060, 110, 60], true) || str_contains(strtolower($error), 'timed out')) {
-            throw new ConnectionTimeoutException('The database server did not respond before the connection timeout.');
-        }
-
-        throw new ConnectionFailedException(sprintf(
-            'Could not connect to the server on port %d: %s',
-            $port,
-            $error !== '' ? trim($error) : 'connection failed',
-        ));
+            return new PDO($dsn, $config->username, $config->password());
+        });
     }
 
     protected function afterConnect(ConnectionConfig $config): void
@@ -803,9 +759,10 @@ class PostgreSqlDriver extends AbstractPdoDriver
     }
 
     /**
+     * @param  array{ca: string|null, cert: string|null, key: string|null}  $files  Paths from TlsFiles.
      * @return array<string, string>
      */
-    private function sslParameters(ConnectionConfig $config): array
+    private function sslParameters(ConnectionConfig $config, array $files): array
     {
         $mode = $config->ssl->mode ?? SslMode::Prefer;
 
@@ -818,13 +775,17 @@ class PostgreSqlDriver extends AbstractPdoDriver
         }];
 
         if (in_array($mode, [SslMode::VerifyCa, SslMode::VerifyFull], true)) {
-            $ca = $config->ssl?->caCertificatePath;
-
-            if ($ca === null || ! is_file($ca)) {
-                throw UnsupportedFeatureException::notYetAvailable('Certificate verification (CA upload)', 8);
+            if ($files['ca'] === null) {
+                throw new ConnectionFailedException('Verifying the server needs its CA certificate. Upload it in the connection settings, or choose another mode.');
             }
 
-            $parameters['sslrootcert'] = $ca;
+            // Only here: with a root certificate, libpq "require" would verify too.
+            $parameters['sslrootcert'] = $files['ca'];
+        }
+
+        if ($mode !== SslMode::Disable && $files['cert'] !== null && $files['key'] !== null) {
+            $parameters['sslcert'] = $files['cert'];
+            $parameters['sslkey'] = $files['key'];
         }
 
         return $parameters;

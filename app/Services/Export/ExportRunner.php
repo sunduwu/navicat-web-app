@@ -173,6 +173,7 @@ final class ExportRunner
 
         try {
             $driver->beginExport($this->limits->timeoutSeconds);
+            $this->warn($driver->exportWarnings());
             $progress->check();
 
             match (true) {

@@ -119,6 +119,35 @@ trait PdoRowImport
         return 65535;
     }
 
+    /**
+     * The code page a text column stores its values in, when it is not Unicode (SQL Server).
+     *
+     * @throws DatabaseDriverException
+     */
+    protected function importCodePage(ColumnInfo $column): ?string
+    {
+        return null;
+    }
+
+    /**
+     * The statements that mark, undo and release a batch inside the import's transaction.
+     *
+     * @return array{save: string, undo: string, release: string|null}
+     */
+    protected function importSavepoint(): array
+    {
+        return ['save' => 'SAVEPOINT dbs_import_batch', 'undo' => 'ROLLBACK TO SAVEPOINT dbs_import_batch', 'release' => 'RELEASE SAVEPOINT dbs_import_batch'];
+    }
+
+    /**
+     * After a batch the engine refused because of its rows, before it is undone: the
+     * transaction may no longer be usable (SQL Server rolls back or dooms it for some
+     * errors), and then the import fails instead of going on without the rows.
+     *
+     * @throws DatabaseDriverException
+     */
+    protected function afterRejectedBatch(PDOException $exception): void {}
+
     public function importTable(TableReference $table): ?ImportTable
     {
         $columns = $this->getColumns($table);
@@ -140,6 +169,8 @@ trait PdoRowImport
                 $column->nullable,
                 $column->defaultExpression !== null || $column->autoIncrement,
                 in_array($column->name, $generated, true),
+                $column->collation,
+                $this->importCodePage($column),
             );
         }
 
@@ -215,7 +246,8 @@ trait PdoRowImport
             }
         }
 
-        $this->importStatement('SAVEPOINT dbs_import_batch');
+        $savepoint = $this->importSavepoint();
+        $this->importStatement($savepoint['save']);
 
         try {
             $result = $this->writeRows($write, $rows);
@@ -228,6 +260,7 @@ trait PdoRowImport
                 throw $this->classifyStatementError($exception, $this->importOptions);
             }
 
+            $this->afterRejectedBatch($exception);
             $this->undoBatch();
             $info = $exception->errorInfo;
 
@@ -239,7 +272,9 @@ trait PdoRowImport
             );
         }
 
-        $this->importStatement('RELEASE SAVEPOINT dbs_import_batch');
+        if ($savepoint['release'] !== null) {
+            $this->importStatement($savepoint['release']);
+        }
 
         return $result;
     }
@@ -424,8 +459,12 @@ trait PdoRowImport
      */
     private function undoBatch(): void
     {
-        $this->importStatement('ROLLBACK TO SAVEPOINT dbs_import_batch');
-        $this->importStatement('RELEASE SAVEPOINT dbs_import_batch');
+        $savepoint = $this->importSavepoint();
+        $this->importStatement($savepoint['undo']);
+
+        if ($savepoint['release'] !== null) {
+            $this->importStatement($savepoint['release']);
+        }
     }
 
     private function rollBackQuietly(): void

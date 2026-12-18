@@ -4,7 +4,7 @@ import type { DataColumn } from '@/types/data';
 import type { CellValue } from '@/types/query';
 
 function column(name: string): DataColumn {
-    return { name, dataType: 'text', nullable: true, default: null, autoIncrement: false, primaryKey: name === 'id', generated: false, binary: false };
+    return { name, dataType: 'text', nullable: true, default: null, autoIncrement: false, primaryKey: name === 'id', generated: false, binary: false, readOnly: null };
 }
 
 function setup(key: string[] | null = ['id']) {

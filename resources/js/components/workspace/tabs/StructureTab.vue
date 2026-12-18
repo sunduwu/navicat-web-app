@@ -295,7 +295,9 @@ function openReferenced(reference: { name: string; schema: string | null; databa
                         <tbody>
                             <tr v-for="index in structure.indexes" :key="index.name" class="hover:bg-surface-2">
                                 <td class="border-b border-line px-3 py-1 font-medium">{{ index.name }}</td>
-                                <td class="border-b border-line px-3 py-1 font-mono text-[12px]">{{ index.columns.join(', ') }}</td>
+                                <td class="border-b border-line px-3 py-1 font-mono text-[12px]">
+                                    {{ index.columns.join(', ') }}<span v-if="index.included?.length" class="text-fg-muted"> INCLUDE ({{ index.included.join(', ') }})</span>
+                                </td>
                                 <td class="border-b border-line px-3 py-1">{{ index.primary ? 'PRIMARY' : index.unique ? 'UNIQUE' : 'INDEX' }}</td>
                                 <td class="border-b border-line px-3 py-1 text-fg-muted">{{ index.method ?? '' }}</td>
                                 <td class="border-b border-line px-3 py-1 font-mono text-[12px] text-fg-muted">{{ index.predicate ?? '' }}</td>

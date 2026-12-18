@@ -133,6 +133,25 @@ final class SqlSplitter
                 continue;
             }
 
+            if ($this->dialect->goBatches) {
+                if (($char === 'G' || $char === 'g') && $this->atLineStart($i)
+                    && preg_match('/\GGO(?:[ \t]+(\d+))?[ \t]*(?:--[^\r\n]*)?(?=\r?\n|$)/i', $sql, $match, 0, $i) === 1) {
+                    if (! $final && $i + strlen($match[0]) >= $this->length) {
+                        break; // its line may go on
+                    }
+
+                    $this->emitBatch(isset($match[1]) ? (int) $match[1] : 1);
+                    $i += strlen($match[0]);
+                    $consumed = $i;
+
+                    continue;
+                }
+
+                $i = $this->token($i);
+
+                continue;
+            }
+
             if (($this->depth === 0 || $this->delimiter !== ';') && substr_compare($sql, $this->delimiter, $i, strlen($this->delimiter)) === 0) {
                 $this->emit();
                 $i += strlen($this->delimiter);
@@ -429,6 +448,43 @@ final class SqlSplitter
         }
 
         $this->reset();
+    }
+
+    /**
+     * End a T-SQL batch at a GO line; "GO n" runs it n times, as sqlcmd does.
+     */
+    private function emitBatch(int $count): void
+    {
+        $before = count($this->statements);
+        $this->emit();
+
+        if (count($this->statements) > $before) {
+            $batch = $this->statements[count($this->statements) - 1];
+
+            for ($n = 1; $n < min($count, 1000); $n++) {
+                $this->statements[] = $batch;
+            }
+        }
+    }
+
+    /**
+     * Whether only spaces or tabs come before $i on its line.
+     */
+    private function atLineStart(int $i): bool
+    {
+        for ($j = $i - 1; $j >= 0; $j--) {
+            $char = $this->sql[$j];
+
+            if ($char === "\n") {
+                return true;
+            }
+
+            if ($char !== ' ' && $char !== "\t") {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function reset(): void

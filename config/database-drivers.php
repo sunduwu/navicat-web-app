@@ -21,6 +21,7 @@ use App\Drivers\MariaDB\MariaDbDriver;
 use App\Drivers\MySQL\MySqlDriver;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Drivers\SQLite\SqliteDriver;
+use App\Drivers\SQLServer\SqlServerDriver;
 use App\Enums\DatabaseType;
 
 return [
@@ -30,6 +31,7 @@ return [
         DatabaseType::MariaDB->value => MariaDbDriver::class,
         DatabaseType::PostgreSQL->value => PostgreSqlDriver::class,
         DatabaseType::SQLite->value => SqliteDriver::class,
+        DatabaseType::SQLServer->value => SqlServerDriver::class,
     ],
 
 ];

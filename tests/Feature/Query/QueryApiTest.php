@@ -272,6 +272,29 @@ class QueryApiTest extends TestCase
         $this->assertSame([5, 2, 1], array_map(static fn (array $call): ?int => $call['options']?->maxRows, FakeDriver::$executed));
     }
 
+    public function test_every_result_set_of_a_batch_is_returned_within_the_run_budget(): void
+    {
+        $this->app->instance(EditorLimits::class, new EditorLimits(maxResultSets: 3, maxTotalRows: 6));
+        $this->markConnected();
+        $first = self::rows(2);
+        FakeDriver::$queryResults['EXEC report'] = new QueryResult($first->columns, $first->rows, 2.0, 4, messages: ['done'], moreResults: [self::rows(3), self::rows(3), self::rows(1)]);
+
+        $this->runSql('EXEC report')->assertOk()
+            ->assertJsonPath('data.statements.0.rowCount', 2)
+            ->assertJsonPath('data.statements.0.affectedRows', 4)
+            ->assertJsonPath('data.statements.0.messages', ['done'])
+            ->assertJsonCount(3, 'data.statements.0.moreResults')
+            ->assertJsonPath('data.statements.0.moreResults.0.rowCount', 3)
+            ->assertJsonPath('data.statements.0.moreResults.0.rowsOmitted', false)
+            ->assertJsonPath('data.statements.0.moreResults.0.columns.0.name', 'id')
+            // 2 + 3 rows leave one of the six: the next set is cut to it.
+            ->assertJsonPath('data.statements.0.moreResults.1.rowCount', 1)
+            ->assertJsonPath('data.statements.0.moreResults.1.truncated', true)
+            // Three result sets were sent: the fourth is not.
+            ->assertJsonPath('data.statements.0.moreResults.2.rowsOmitted', true)
+            ->assertJsonPath('data.statements.0.moreResults.2.rows', []);
+    }
+
     /**
      * @return array<string, array{array<string, mixed>, string}>
      */

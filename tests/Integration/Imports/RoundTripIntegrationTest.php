@@ -385,6 +385,72 @@ new line', {$bytes}),
         $this->manyRows($id, $place, $select);
     }
 
+    public function test_sql_server(): void
+    {
+        if (! extension_loaded('pdo_sqlsrv') || $this->env('DB_IT_SQLSRV_HOST') === '' || $this->env('DB_IT_SQLSRV_USERNAME') === '') {
+            $this->markTestSkipped('DB_IT_SQLSRV_* is not configured or pdo_sqlsrv is not loaded.');
+        }
+
+        $host = $this->env('DB_IT_SQLSRV_HOST');
+        $port = (int) ($this->env('DB_IT_SQLSRV_PORT') !== '' ? $this->env('DB_IT_SQLSRV_PORT') : '1433');
+        $username = $this->env('DB_IT_SQLSRV_USERNAME');
+        $password = $this->env('DB_IT_SQLSRV_PASSWORD');
+        $open = static fn (string $name): PDO => new PDO(
+            sprintf('sqlsrv:Server=tcp:%s,%d;Database=%s;Encrypt=yes;TrustServerCertificate=yes;LoginTimeout=5', $host, $port, $name),
+            $username,
+            $password,
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+        );
+        $admin = $open('master');
+        $databases = [];
+
+        foreach (['db', 'copy'] as $which) {
+            $databases[$which] = 'dbstudio_it_roundtrip_'.bin2hex(random_bytes(3));
+            $admin->exec("CREATE DATABASE [{$databases[$which]}]");
+        }
+
+        $this->cleanup[] = static function () use ($admin, $databases): void {
+            gc_collect_cycles();
+
+            foreach ($databases as $name) {
+                $admin->exec("IF DB_ID(N'{$name}') IS NOT NULL BEGIN ALTER DATABASE [{$name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{$name}]; END");
+            }
+        };
+        $scratch = $open($databases['db']);
+        $columns = 'id int PRIMARY KEY, code nvarchar(100) NOT NULL, amount decimal(12,2) NULL, ratio float NULL, flag bit NULL, day date NULL, at datetime2(0) NULL, note nvarchar(max) NULL, data varbinary(max) NULL';
+
+        foreach ([
+            "CREATE TABLE src ({$columns})",
+            "CREATE TABLE dst ({$columns})",
+            'CREATE TABLE many (id int PRIMARY KEY, code nvarchar(100) NOT NULL, note nvarchar(max) NULL)',
+            "INSERT INTO src (id, code, amount, ratio, flag, day, at, note, data) VALUES
+                (1, N'a', 12.50, 0.25, 1, '2024-02-29', '2024-02-29 13:45:00', N'comma, \"quote\" and
+new line', 0x00FF10),
+                (2, N'=1+1', -0.01, -1.5, 0, '1999-12-31', '1999-12-31 23:59:59', N'José ☕ 漢字', NULL),
+                (3, N'00123', NULL, NULL, NULL, NULL, NULL, N'', NULL),
+                (4, N'N', 9999999999.99, 1e10, NULL, NULL, NULL, NULL, NULL)",
+        ] as $sql) {
+            $scratch->exec($sql);
+        }
+
+        $id = $this->createAndConnect([
+            'name' => 'IT SQL Server', 'type' => 'sqlsrv', 'host' => $host, 'port' => $port,
+            'username' => $username, 'password' => $password, 'database' => 'master',
+            'ssl_mode' => 'require', 'connect_timeout' => 5,
+        ]);
+        $place = ['database' => $databases['db'], 'schema' => 'dbo'];
+        $select = self::reader($scratch);
+        $this->roundTrip($id, $place, $select, static fn (string $sql) => $scratch->exec($sql));
+
+        // The SQL export (GO batches) restored into another database.
+        $sql = $this->export($id, $place + ['format' => 'sql', 'source' => ['kind' => 'tables', 'tables' => ['src']], 'options' => ['content' => 'structure_and_data', 'dropTables' => false]]);
+        $this->assertStringContainsString("\nGO\n", $sql);
+        $this->import($id, 'src.sql', 'sql', $sql, ['database' => $databases['copy'], 'schema' => 'dbo', 'table' => null]);
+        $this->assertSame($select('SELECT * FROM src ORDER BY id'), self::reader($open($databases['copy']))('SELECT * FROM src ORDER BY id'));
+
+        $this->manyRows($id, $place, $select);
+    }
+
     public function test_sqlite(): void
     {
         $files = [];

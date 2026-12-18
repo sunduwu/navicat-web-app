@@ -6,10 +6,14 @@ namespace App\Http\Requests\Connections;
 
 use App\Enums\DatabaseType;
 use App\Enums\SslMode;
+use App\Models\ConnectionProfile;
+use App\Services\Database\CertificateInspector;
 use App\Services\Database\EngineCatalog;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
+use InvalidArgumentException;
 
 /**
  * Validation shared by every request carrying connection settings.
@@ -36,6 +40,7 @@ abstract class ConnectionSettingsRequest extends FormRequest
     {
         $type = DatabaseType::tryFrom((string) $this->input('type'));
         $fileBased = $type?->isFileBased() ?? false;
+        $files = $type?->acceptsTlsFiles() ?? false;
         $timeouts = (array) config('database-connections.timeouts', []);
 
         return [
@@ -47,6 +52,10 @@ abstract class ConnectionSettingsRequest extends FormRequest
             'database' => $fileBased ? ['prohibited'] : ['nullable', 'string', 'max:128', 'regex:'.self::SAFE_NAME_PATTERN],
             'file_path' => $fileBased ? ['required', 'string', 'max:255', 'regex:'.self::FILE_PATTERN] : ['prohibited'],
             'ssl_mode' => ['nullable', 'string', Rule::in($this->sslModes($type))],
+            // TLS files as PEM text: absent keeps the stored one, null removes it.
+            'ssl_ca' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
+            'ssl_cert' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
+            'ssl_key' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
             'connect_timeout' => ['nullable', 'integer', 'between:1,'.(int) ($timeouts['connect_max'] ?? 60)],
             'query_timeout' => ['nullable', 'integer', 'between:1,'.(int) ($timeouts['query_max'] ?? 600)],
         ];
@@ -69,10 +78,87 @@ abstract class ConnectionSettingsRequest extends FormRequest
             'username' => $this->stringOrNull('username'),
             'database' => $this->stringOrNull('database'),
             'file_path' => $this->stringOrNull('file_path'),
-            'ssl_mode' => $this->stringOrNull('ssl_mode') ?? ($type->isFileBased() ? SslMode::Disable->value : SslMode::Prefer->value),
+            'ssl_mode' => $this->stringOrNull('ssl_mode') ?? $type->defaultSslMode()->value,
             'connect_timeout' => $this->filled('connect_timeout') ? (int) $this->validated('connect_timeout') : (int) ($timeouts['connect_default'] ?? 10),
             'query_timeout' => $this->filled('query_timeout') ? (int) $this->validated('query_timeout') : (int) ($timeouts['query_default'] ?? 30),
         ];
+    }
+
+    /**
+     * Each uploaded file is read before anything is stored.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->hasAny(['ssl_ca', 'ssl_cert', 'ssl_key'])) {
+                return;
+            }
+
+            $inspector = app(CertificateInspector::class);
+            $changes = $this->certificateChanges();
+
+            foreach (['ssl_ca', 'ssl_cert'] as $field) {
+                if (is_string($changes[$field] ?? null)) {
+                    try {
+                        $inspector->certificate($changes[$field]);
+                    } catch (InvalidArgumentException $exception) {
+                        $validator->errors()->add($field, $exception->getMessage());
+                    }
+                }
+            }
+
+            $mode = SslMode::tryFrom((string) $this->input('ssl_mode'));
+            $type = DatabaseType::tryFrom((string) $this->input('type'));
+
+            if ($mode !== null && in_array($mode, [SslMode::VerifyCa, SslMode::VerifyFull], true) && ($type?->acceptsTlsFiles() ?? false)
+                && ! $validator->errors()->has('ssl_mode')) {
+                $ca = array_key_exists('ssl_ca', $changes) ? $changes['ssl_ca'] : $this->existingProfile()?->ssl_ca;
+
+                if ($ca === null) {
+                    $validator->errors()->add('ssl_ca', 'Verifying the server needs its CA certificate. Upload it, or choose another mode.');
+                }
+            }
+
+            if (is_string($changes['ssl_key'] ?? null) && ! $validator->errors()->has('ssl_cert')) {
+                try {
+                    // Against a certificate sent with it; the stored one is checked when saving.
+                    $inspector->assertKey($changes['ssl_key'], is_string($changes['ssl_cert'] ?? null) ? $changes['ssl_cert'] : null);
+                } catch (InvalidArgumentException $exception) {
+                    $validator->errors()->add('ssl_key', $exception->getMessage());
+                }
+            }
+        });
+    }
+
+    /**
+     * The saved profile these settings belong to, if any (only the user's own).
+     */
+    protected function existingProfile(): ?ConnectionProfile
+    {
+        $profile = $this->route('connection');
+
+        return $profile instanceof ConnectionProfile ? $profile : null;
+    }
+
+    /**
+     * The TLS files this request changes: a PEM text replaces, null removes; fields not
+     * sent are not in the array.
+     *
+     * @return array<string, string|null>
+     */
+    public function certificateChanges(): array
+    {
+        $changes = [];
+
+        foreach (['ssl_ca', 'ssl_cert', 'ssl_key'] as $field) {
+            if ($this->exists($field)) {
+                $value = $this->input($field);
+                // PEM ends with a line break (the request trims strings).
+                $changes[$field] = is_string($value) && trim($value) !== '' ? trim($value)."\n" : null;
+            }
+        }
+
+        return $changes;
     }
 
     /**
@@ -90,12 +176,7 @@ abstract class ConnectionSettingsRequest extends FormRequest
      */
     private function sslModes(?DatabaseType $type): array
     {
-        // Certificate-verifying modes and MySQL "require" need CA upload (Phase 8).
-        return match ($type) {
-            DatabaseType::SQLite => [SslMode::Disable->value],
-            DatabaseType::PostgreSQL => [SslMode::Disable->value, SslMode::Prefer->value, SslMode::Require->value],
-            default => [SslMode::Disable->value, SslMode::Prefer->value],
-        };
+        return array_map(static fn (SslMode $mode): string => $mode->value, $type?->sslModes() ?? [SslMode::Disable]);
     }
 
     private function engineAvailable(): Closure

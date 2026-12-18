@@ -26,7 +26,7 @@ const roadmap = [
     { phase: 5, title: 'Data management', detail: 'Data grid, inline editing, filters, pagination', done: true },
     { phase: 6, title: 'Schema management', detail: 'Tables, views, routines and triggers', done: true },
     { phase: 7, title: 'Import & export', detail: 'CSV, JSON, SQL, XLSX, XML', done: true },
-    { phase: 8, title: 'Advanced engines', detail: 'SQL Server, Oracle, CockroachDB, SSH, SSL', done: false },
+    { phase: 8, title: 'Advanced engines', detail: '8A done: SQL Server, SSL certificates. Next: CockroachDB, SSH (8B), Oracle (8C)', done: false },
     { phase: 9, title: 'Administration', detail: 'Backup/restore, permissions, audit logs, monitoring', done: false },
 ];
 </script>

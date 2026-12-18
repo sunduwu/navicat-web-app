@@ -15,6 +15,8 @@ use App\Services\Export\ExportService;
 use App\Services\Import\ImportService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use SensitiveParameter;
 
 /**
@@ -41,17 +43,20 @@ final class ConnectionProfileService
         private readonly MetadataCache $metadataCache,
         private readonly ExportService $exports,
         private readonly ImportService $imports,
+        private readonly CertificateInspector $certificates,
     ) {}
 
     /**
      * @param  array<string, mixed>  $attributes  Validated profile attributes (no password).
+     * @param  array<string, string|null>  $certificates  TLS files to store (ConnectionSettingsRequest::certificateChanges()).
      */
-    public function create(User $owner, array $attributes, #[SensitiveParameter] ?string $password): ConnectionProfile
+    public function create(User $owner, array $attributes, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = []): ConnectionProfile
     {
         $profile = new ConnectionProfile;
         $profile->fill($this->normalize($attributes));
         $profile->user_id = $owner->id;
         $profile->setPassword($password);
+        $this->applyCertificates($profile, $certificates);
         $profile->save();
 
         $this->audit->record('connection.created', $owner, $this->auditContext($profile));
@@ -62,8 +67,9 @@ final class ConnectionProfileService
     /**
      * @param  array<string, mixed>  $attributes  Validated attributes; absent keys are kept.
      * @param  bool  $replacePassword  False keeps the saved password (the form left it blank).
+     * @param  array<string, string|null>  $certificates  TLS files to change; absent ones are kept.
      */
-    public function update(User $actor, ConnectionProfile $profile, array $attributes, bool $replacePassword, #[SensitiveParameter] ?string $password): ConnectionProfile
+    public function update(User $actor, ConnectionProfile $profile, array $attributes, bool $replacePassword, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = []): ConnectionProfile
     {
         $profile->fill($this->normalize($attributes + ['type' => $profile->type->value]));
 
@@ -71,7 +77,8 @@ final class ConnectionProfileService
             $profile->setPassword($password);
         }
 
-        $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']);
+        $changedCertificates = $this->applyCertificates($profile, $certificates);
+        $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']) || $changedCertificates !== [];
 
         if ($profile->isDirty(self::TARGET_FIELDS)) {
             $this->exports->cancelForConnection($actor, $profile);
@@ -88,6 +95,7 @@ final class ConnectionProfileService
 
         $this->audit->record('connection.updated', $actor, $this->auditContext($profile) + [
             'password_changed' => $replacePassword,
+            'certificates_changed' => implode(',', $changedCertificates),
         ]);
 
         return $profile;
@@ -147,14 +155,15 @@ final class ConnectionProfileService
      * with a blank password field, the saved password is used.
      *
      * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}  $settings
+     * @param  array<string, string|null>  $certificates  TLS files typed in the dialog; absent ones come from $existing.
      */
-    public function testSettings(User $actor, array $settings, #[SensitiveParameter] ?string $password, ?ConnectionProfile $existing = null): ConnectionTestResult
+    public function testSettings(User $actor, array $settings, #[SensitiveParameter] ?string $password, ?ConnectionProfile $existing = null, #[SensitiveParameter] array $certificates = []): ConnectionTestResult
     {
         if ($password === null && $existing !== null) {
             $password = $existing->password;
         }
 
-        $result = $this->connections->test($this->configs->fromInput('adhoc:'.Str::uuid()->toString(), $settings, $password));
+        $result = $this->connections->test($this->configs->fromInput('adhoc:'.Str::uuid()->toString(), $settings, $password, $certificates, $existing));
 
         $this->audit->record('connection.tested_settings', $actor, [
             'connection_id' => $existing?->id,
@@ -262,6 +271,45 @@ final class ConnectionProfileService
         }
 
         return $base.' '.Str::lower(Str::random(6)).')';
+    }
+
+    /**
+     * Store the changed TLS files and what may be shown about them.
+     *
+     * @param  array<string, string|null>  $changes
+     * @return list<string> The fields that changed.
+     *
+     * @throws ValidationException When a key does not belong to the client certificate.
+     */
+    private function applyCertificates(ConnectionProfile $profile, #[SensitiveParameter] array $changes): array
+    {
+        $changed = [];
+
+        foreach (['ssl_ca', 'ssl_cert', 'ssl_key'] as $field) {
+            if (array_key_exists($field, $changes) && $changes[$field] !== $profile->{$field}) {
+                $profile->{$field} = $changes[$field];
+                $changed[] = $field;
+            }
+        }
+
+        if ($changed === []) {
+            return [];
+        }
+
+        if ($profile->ssl_key !== null && $profile->ssl_cert !== null) {
+            try {
+                $this->certificates->assertKey($profile->ssl_key, $profile->ssl_cert);
+            } catch (InvalidArgumentException $exception) {
+                throw ValidationException::withMessages(['ssl_key' => $exception->getMessage()]);
+            }
+        }
+
+        $profile->ssl_meta = [
+            'ca' => $profile->ssl_ca === null ? null : $this->certificates->certificate($profile->ssl_ca)->toArray(),
+            'cert' => $profile->ssl_cert === null ? null : $this->certificates->certificate($profile->ssl_cert)->toArray(),
+        ];
+
+        return $changed;
     }
 
     /**

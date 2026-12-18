@@ -22,6 +22,8 @@ final readonly class TableStructure
      * @param  list<string>  $indexes  Keys and indexes that are faster to build after the data.
      * @param  list<string>  $references  Foreign keys.
      * @param  list<string>  $omitted  What is left out, in words for the user.
+     * @param  array{column: string, on: string, off: string}|null  $identityInsert  SQL Server: the identity
+     *                                                                               column, and the statements that let rows give it values.
      */
     public function __construct(
         public string $target,
@@ -35,5 +37,6 @@ final readonly class TableStructure
         public array $indexes = [],
         public array $references = [],
         public array $omitted = [],
+        public ?array $identityInsert = null,
     ) {}
 }

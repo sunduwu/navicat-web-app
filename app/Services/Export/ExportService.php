@@ -57,6 +57,10 @@ final class ExportService
      */
     public function create(User $user, ConnectionProfile $profile, NewExport $new): DataExport
     {
+        if ($new->kind === ExportSourceKind::Query && ! $profile->type->runsReadOnlyQueries()) {
+            throw new ExportRejectedException('query_export_unsupported', sprintf('%s cannot run a statement in read-only mode, so query results cannot be exported. Export the tables instead.', $profile->type->label()));
+        }
+
         $this->metadata->ensureConnected($user, $profile);
         $sourceData = $new->source;
 

@@ -52,6 +52,7 @@ function run(): QueryRun {
                 rowsOmitted: false,
                 affectedRows: null,
                 messages: [],
+                moreResults: [],
                 error: null,
             },
         ],

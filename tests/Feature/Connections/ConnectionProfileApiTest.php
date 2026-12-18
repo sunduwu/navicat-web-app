@@ -276,7 +276,8 @@ class ConnectionProfileApiTest extends TestCase
             'username with quote' => [['username' => "a'b"], 'username'],
             'bad colour' => [['color' => 'red'], 'color'],
             'timeout too long' => [['connect_timeout' => 9999], 'connect_timeout'],
-            'mysql verify mode (Phase 8)' => [['ssl_mode' => 'verify_full'], 'ssl_mode'],
+            'mysql verify without a CA' => [['ssl_mode' => 'verify_full'], 'ssl_ca'],
+            'mysql verify_ca (mysqlnd always checks the host)' => [['ssl_mode' => 'verify_ca'], 'ssl_mode'],
             'file path on server engine' => [['file_path' => 'x.sqlite'], 'file_path'],
             'control character in name' => [['name' => "bad\x07name"], 'name'],
         ];

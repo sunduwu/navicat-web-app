@@ -33,6 +33,7 @@ final readonly class ImportTable
             $this->table->database, $this->table->schema, $this->table->name,
             array_map(static fn (ImportColumn $column): array => [
                 $column->name, $column->dataType, $column->kind->value, $column->scale, $column->nullable, $column->hasDefault, $column->generated,
+                $column->collation, $column->codePage,
             ], $this->columns),
             $this->keys,
             $this->transactional,

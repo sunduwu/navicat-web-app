@@ -21,6 +21,8 @@ final readonly class StatementOutcome
     /**
      * @param  bool  $rowsOmitted  The statement returned rows, but the run's result-set or
      *                             row budget was spent: they were not sent.
+     * @param  list<int>  $omittedParts  Positions in $result->moreResults whose rows were not
+     *                                   sent for the same reason.
      */
     public function __construct(
         public int $index,
@@ -33,6 +35,7 @@ final readonly class StatementOutcome
         public ?string $engineCode = null,
         public float $executionTimeMs = 0.0,
         public bool $rowsOmitted = false,
+        public array $omittedParts = [],
     ) {}
 
     public function failed(): bool

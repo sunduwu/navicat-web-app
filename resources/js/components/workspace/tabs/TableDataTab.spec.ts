@@ -61,8 +61,8 @@ function page(overrides: Partial<TablePage> = {}): TablePage {
     return {
         table: { database: 'shop', schema: null, name: 'items', kind: 'table' },
         columns: [
-            { name: 'id', dataType: 'int', nullable: false, default: null, autoIncrement: true, primaryKey: true, generated: false, binary: false },
-            { name: 'name', dataType: 'varchar(50)', nullable: false, default: null, autoIncrement: false, primaryKey: false, generated: false, binary: false },
+            { name: 'id', dataType: 'int', nullable: false, default: null, autoIncrement: true, primaryKey: true, generated: false, binary: false, readOnly: null },
+            { name: 'name', dataType: 'varchar(50)', nullable: false, default: null, autoIncrement: false, primaryKey: false, generated: false, binary: false, readOnly: null },
         ],
         rows: [
             [1, 'apple'],

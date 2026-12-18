@@ -195,6 +195,30 @@ class CellConverterTest extends TestCase
         $this->assertStringNotContainsString(str_repeat('a', 61), $message);
     }
 
+    public function test_sql_server_values_it_would_change_are_bad_rows(): void
+    {
+        $converter = new CellConverter(DatabaseType::SQLServer, ImportDateOrder::Iso);
+        $latin = new ImportColumn('c', 'varchar(10)', ImportValueKind::Text, null, true, false, false, 'Latin1_General_CI_AS', 'CP1252');
+        $old = new ImportColumn('c', 'datetime', ImportValueKind::DateTime, 3, true, false, false);
+        $cash = new ImportColumn('c', 'money', ImportValueKind::Decimal, 4, true, false, false);
+
+        $this->assertSame('café', $converter->convert('café', $latin));
+        $this->assertSame('2024-02-29 10:00:00.997', $converter->convert('2024-02-29 10:00:00.997', $old));
+        $this->assertSame('12.3456', $converter->convert('12.3456', $cash));
+
+        foreach ([['漢字', $latin, 'collation Latin1_General_CI_AS'], ['2024-02-29 10:00:00.001', $old, 'rounded by a datetime column']] as [$value, $column, $reason]) {
+            try {
+                $converter->convert($value, $column);
+                $this->fail('Expected '.$value.' to be a bad row.');
+            } catch (ValueRejected $exception) {
+                $this->assertStringContainsString($reason, $exception->getMessage());
+            }
+        }
+
+        // Other engines keep these values as they are.
+        $this->assertSame('漢字', (new CellConverter(DatabaseType::MySQL, ImportDateOrder::Iso))->convert('漢字', $latin));
+    }
+
     public function test_null_stays_null(): void
     {
         foreach (ImportValueKind::cases() as $kind) {

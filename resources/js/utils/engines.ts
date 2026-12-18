@@ -29,3 +29,11 @@ export function engineStatus(engine: DatabaseEngine): EngineStatus {
         dotClass: 'bg-warning',
     };
 }
+
+/**
+ * Whether a query's full result can be exported on this engine: the export runs the
+ * statement again in read-only mode, which SQL Server does not have.
+ */
+export function exportsQueryResults(engines: DatabaseEngine[], type: string | undefined): boolean {
+    return engines.find((candidate) => candidate.type === type)?.queryExport ?? false;
+}

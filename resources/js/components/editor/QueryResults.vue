@@ -3,7 +3,7 @@ import { usePage } from '@inertiajs/vue3';
 import { Ban, CircleCheck, CircleX, Download, FileDown, FileJson, LoaderCircle, Lock, Undo2 } from 'lucide-vue-next';
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { useExportsStore } from '@/stores/exports';
-import type { QueryRun, RunScript, StatementResult } from '@/types/query';
+import type { QueryRun, ResultPart, RunScript, StatementResult } from '@/types/query';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
 import { textInRange } from '@/utils/sqlRange';
 
@@ -30,19 +30,37 @@ const page = usePage();
 const exports = useExportsStore();
 const canExport = computed(() => page.props.auth.permissions.includes('data.export'));
 
-const resultSets = computed(() => props.run?.statements.filter((statement) => statement.hasResultSet) ?? []);
-const selected = ref<number | 'messages'>('messages');
+/** A result tab: a statement's first result set ("2"), or a further one of its batch ("2.1"). */
+interface ResultTab extends ResultPart {
+    key: string;
+    part: number;
+    statement: StatementResult;
+}
 
-const current = computed(() =>
-    selected.value === 'messages' ? null : (resultSets.value.find((statement) => statement.index === selected.value) ?? null),
+const resultSets = computed<ResultTab[]>(() =>
+    (props.run?.statements ?? [])
+        .filter((statement) => statement.hasResultSet)
+        .flatMap((statement) => [
+            { key: String(statement.index), part: 0, statement, ...pick(statement) },
+            ...statement.moreResults
+                .filter((part) => part.columns.length > 0)
+                .map((part, position) => ({ key: `${statement.index}.${position + 1}`, part: position + 1, statement, ...pick(part) })),
+        ]),
 );
+const selected = ref<string>('messages');
+
+const current = computed(() => (selected.value === 'messages' ? null : (resultSets.value.find((tab) => tab.key === selected.value) ?? null)));
+
+function pick(part: ResultPart): ResultPart {
+    return { columns: part.columns, rows: part.rows, rowCount: part.rowCount, truncated: part.truncated, rowsOmitted: part.rowsOmitted };
+}
 
 // A new run shows its first result set; when there is none, or a statement failed, the messages.
 watch(
     () => props.run,
     (run) => {
         const failed = run?.statements.some((statement) => statement.status !== 'succeeded') ?? false;
-        selected.value = !failed && resultSets.value[0] ? resultSets.value[0].index : 'messages';
+        selected.value = !failed && resultSets.value[0] ? resultSets.value[0].key : 'messages';
     },
 );
 
@@ -94,7 +112,7 @@ function exportAs(format: 'csv' | 'json'): void {
         return;
     }
 
-    const base = `${props.exportName.replace(/[^\w.-]+/g, '_') || 'result'}-${statement.index + 1}`;
+    const base = `${props.exportName.replace(/[^\w.-]+/g, '_') || 'result'}-${statement.statement.index + 1}${statement.part > 0 ? `-${statement.part + 1}` : ''}`;
 
     if (format === 'csv') {
         downloadText(`${base}.csv`, toCsv(statement.columns, statement.rows), 'text/csv;charset=utf-8');
@@ -123,19 +141,19 @@ function exportFull(statement: StatementResult): void {
     <div class="flex h-full min-h-0 flex-col bg-surface" data-testid="query-results">
         <nav class="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-line px-2" role="tablist" aria-label="Results">
             <button
-                v-for="(statement, position) in resultSets"
-                :key="statement.index"
+                v-for="(tab, position) in resultSets"
+                :key="tab.key"
                 type="button"
                 role="tab"
-                :aria-selected="selected === statement.index"
+                :aria-selected="selected === tab.key"
                 class="-mb-px shrink-0 border-b-2 px-2.5 py-1.5 text-[12px]"
-                :class="selected === statement.index ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-muted hover:text-fg'"
-                :title="firstLine(statement.sql)"
-                :data-result="statement.index"
-                @click="selected = statement.index"
+                :class="selected === tab.key ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-muted hover:text-fg'"
+                :title="firstLine(tab.statement.sql)"
+                :data-result="tab.key"
+                @click="selected = tab.key"
             >
                 Result {{ position + 1 }}
-                <span class="ml-0.5 text-[11px] opacity-60">{{ statement.rowsOmitted ? '—' : statement.rowCount.toLocaleString() }}</span>
+                <span class="ml-0.5 text-[11px] opacity-60">{{ tab.rowsOmitted ? '—' : tab.rowCount.toLocaleString() }}</span>
             </button>
             <button
                 type="button"
@@ -155,7 +173,7 @@ function exportFull(statement: StatementResult): void {
                     <LoaderCircle class="size-3.5 animate-spin" /> Running… {{ formatMs(elapsedMs) }}
                 </template>
                 <template v-else-if="current">
-                    <span>{{ plural(current.rowCount, 'row') }} · {{ formatMs(current.timeMs) }}</span>
+                    <span>{{ plural(current.rowCount, 'row') }} · {{ formatMs(current.statement.timeMs) }}</span>
                     <template v-if="canExport && !current.rowsOmitted">
                         <button
                             type="button"
@@ -175,13 +193,14 @@ function exportFull(statement: StatementResult): void {
                             <FileJson class="size-3.5" /> JSON
                         </button>
                     </template>
+                    <!-- The full export runs the statement again and keeps its first result set. -->
                     <button
-                        v-if="canExport && script"
+                        v-if="canExport && script && current.part === 0"
                         type="button"
                         class="flex h-6 items-center gap-1 rounded px-1.5 hover:bg-hover hover:text-fg"
                         title="Run the statement again on the server and export every row, also as SQL, Excel or XML"
                         data-testid="export-full"
-                        @click="exportFull(current)"
+                        @click="exportFull(current.statement)"
                     >
                         <FileDown class="size-3.5" /> Full Result…
                     </button>
@@ -196,11 +215,11 @@ function exportFull(statement: StatementResult): void {
             role="status"
         >
             Showing the first {{ plural(current.rowCount, 'row') }}: the statement returned more than the row limit. Raise the
-            limit or add a WHERE/LIMIT clause to see others<template v-if="canExport && script">, or export the Full Result</template>.
+            limit or add a WHERE/LIMIT clause to see others<template v-if="canExport && script && current.part === 0">, or export the Full Result</template>.
         </div>
 
         <div class="min-h-0 flex-1">
-            <ResultGrid v-if="current && !current.rowsOmitted" :key="`${run?.runId}-${current.index}`" :columns="current.columns" :rows="current.rows" />
+            <ResultGrid v-if="current && !current.rowsOmitted" :key="`${run?.runId}-${current.key}`" :columns="current.columns" :rows="current.rows" />
 
             <div v-else-if="current" class="p-4 text-[12.5px] text-fg-muted">
                 This result was not sent: the run reached its limit of result sets or rows. Run the statement on its own to see

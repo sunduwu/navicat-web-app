@@ -7,6 +7,7 @@ namespace App\Contracts\Database;
 use App\Data\Database\Metadata\TableReference;
 use App\Data\Database\Query\QueryOptions;
 use App\Data\Database\Records\BoundStatement;
+use App\Data\Database\Records\DataColumn;
 use App\Data\Database\Records\RowChange;
 use App\Exceptions\Database\NotConnectedException;
 use App\Exceptions\Database\QueryExecutionException;
@@ -32,6 +33,22 @@ interface RecordEditorInterface
      * @throws NotConnectedException
      */
     public function rowChangePreview(TableReference $table, RowChange $change): string;
+
+    /**
+     * Why the data viewer may not write a column of this type in this engine (e.g. a SQL
+     * Server identity or rowversion), or null when it may. Generated and binary columns
+     * are read-only on every engine already.
+     */
+    public function columnReadOnlyReason(string $dataType, bool $autoIncrement): ?string;
+
+    /**
+     * Why the server would store this text differently from what was written (a
+     * character outside the column's code page, a time the type rounds), or null.
+     * Values the server refuses with an error are left to it.
+     *
+     * @throws NotConnectedException
+     */
+    public function valueProblem(DataColumn $column, string $value): ?string;
 
     /**
      * How many rows have exactly this key (used to tell an update that changed nothing

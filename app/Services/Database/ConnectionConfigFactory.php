@@ -41,14 +41,22 @@ final class ConnectionConfigFactory
             sslMode: $profile->ssl_mode,
             connectTimeout: $profile->connect_timeout,
             queryTimeout: $profile->query_timeout,
+            certificates: ['ssl_ca' => $profile->ssl_ca, 'ssl_cert' => $profile->ssl_cert, 'ssl_key' => $profile->ssl_key],
         );
     }
 
     /**
      * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}  $input  Validated input.
+     * @param  array<string, string|null>  $certificates  Changed TLS files (ssl_ca, ssl_cert, ssl_key): a value replaces, null removes, an absent key keeps what $existing has.
      */
-    public function fromInput(string $id, array $input, #[SensitiveParameter] ?string $password): ConnectionConfig
+    public function fromInput(string $id, array $input, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = [], ?ConnectionProfile $existing = null): ConnectionConfig
     {
+        foreach (['ssl_ca', 'ssl_cert', 'ssl_key'] as $field) {
+            if (! array_key_exists($field, $certificates)) {
+                $certificates[$field] = $existing?->{$field};
+            }
+        }
+
         return $this->build(
             id: $id,
             type: DatabaseType::from($input['type']),
@@ -58,9 +66,10 @@ final class ConnectionConfigFactory
             password: $password,
             database: $input['database'] ?? null,
             filePath: $input['file_path'] ?? null,
-            sslMode: SslMode::tryFrom((string) ($input['ssl_mode'] ?? '')) ?? SslMode::Prefer,
+            sslMode: SslMode::tryFrom((string) ($input['ssl_mode'] ?? '')) ?? DatabaseType::from($input['type'])->defaultSslMode(),
             connectTimeout: $input['connect_timeout'] ?? 10,
             queryTimeout: $input['query_timeout'] ?? 30,
+            certificates: $certificates,
         );
     }
 
@@ -80,6 +89,9 @@ final class ConnectionConfigFactory
         return rtrim($directory, '\\/').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $relative);
     }
 
+    /**
+     * @param  array<string, string|null>  $certificates  ssl_ca, ssl_cert, ssl_key PEM text.
+     */
     private function build(
         string $id,
         DatabaseType $type,
@@ -92,6 +104,7 @@ final class ConnectionConfigFactory
         SslMode $sslMode,
         int $connectTimeout,
         int $queryTimeout,
+        #[SensitiveParameter] array $certificates = [],
     ): ConnectionConfig {
         if ($type->isFileBased()) {
             return new ConnectionConfig(
@@ -113,7 +126,7 @@ final class ConnectionConfigFactory
             database: $database === '' ? null : $database,
             connectTimeoutSeconds: $connectTimeout,
             queryTimeoutSeconds: $queryTimeout,
-            ssl: new SslConfig($sslMode),
+            ssl: new SslConfig($sslMode, $certificates['ssl_ca'] ?? null, $certificates['ssl_cert'] ?? null, $certificates['ssl_key'] ?? null),
         );
     }
 }

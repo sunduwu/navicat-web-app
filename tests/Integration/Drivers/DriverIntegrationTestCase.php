@@ -569,7 +569,7 @@ abstract class DriverIntegrationTestCase extends TestCase
     {
         $statement = $this->editor()->rowChangeStatement($this->table('dbs_customers'), $change);
 
-        return $this->driver->executeQuery($statement->sql, $statement->bindings)->affectedRows;
+        return $statement->affectedRows($this->driver->executeQuery($statement->sql, $statement->bindings));
     }
 
     public function test_row_changes_insert_update_and_delete_one_row(): void

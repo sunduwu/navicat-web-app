@@ -40,6 +40,7 @@ trait RowImportIntegration
         return match ($this->driver->type()) {
             DatabaseType::PostgreSQL => 'pgsql',
             DatabaseType::SQLite => 'sqlite',
+            DatabaseType::SQLServer => 'sqlsrv',
             default => 'mysql',
         };
     }
@@ -55,6 +56,8 @@ trait RowImportIntegration
                 UNIQUE KEY dbs_imp_code (code)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
             'pgsql' => "CREATE TABLE dbs_imp (id bigint PRIMARY KEY, code varchar(10) NOT NULL CONSTRAINT dbs_imp_code UNIQUE, amount numeric(12,2), ratio double precision,
                 flag boolean, day date, at timestamp(3), note text, data bytea, status varchar(10) NOT NULL DEFAULT 'new')",
+            'sqlsrv' => "CREATE TABLE dbs_imp (id bigint NOT NULL PRIMARY KEY, code varchar(10) NOT NULL CONSTRAINT dbs_imp_code UNIQUE, amount decimal(12,2) NULL, ratio float NULL,
+                flag bit NULL, day date NULL, at datetime2(3) NULL, note nvarchar(max) NULL, data varbinary(max) NULL, status varchar(10) NOT NULL DEFAULT 'new')",
             default => "CREATE TABLE dbs_imp (id INTEGER PRIMARY KEY, code VARCHAR(10) NOT NULL, amount DECIMAL(12,2), ratio REAL,
                 flag BOOLEAN, day DATE, at DATETIME, note TEXT, data BLOB, status VARCHAR(10) NOT NULL DEFAULT 'new', CONSTRAINT dbs_imp_code UNIQUE (code))",
         });
@@ -90,11 +93,13 @@ trait RowImportIntegration
         $hex = match ($this->importEngine()) {
             'mysql' => 'HEX(data)',
             'pgsql' => "upper(encode(data, 'hex'))",
+            'sqlsrv' => 'CONVERT(varchar(max), data, 2)',
             default => 'CASE WHEN data IS NOT NULL THEN hex(data) END',
         };
         $text = match ($this->importEngine()) {
             'mysql' => "CAST(id AS CHAR), CAST(amount AS CHAR), CAST(ratio AS CHAR), CAST(flag AS CHAR), CAST(day AS CHAR), DATE_FORMAT(at, '%Y-%m-%d %H:%i:%s.%f')",
             'pgsql' => "id::text, amount::text, ratio::text, flag::text, day::text, to_char(at, 'YYYY-MM-DD HH24:MI:SS.MS')",
+            'sqlsrv' => 'CAST(id AS varchar(20)), CAST(amount AS varchar(20)), CAST(ratio AS varchar(30)), CAST(flag AS varchar(1)), CONVERT(varchar(10), day, 23), CONVERT(varchar(23), at, 121)',
             default => 'CAST(id AS TEXT), CAST(amount AS TEXT), CAST(ratio AS TEXT), CAST(flag AS TEXT), day, at',
         };
 
@@ -108,7 +113,8 @@ trait RowImportIntegration
         $flag = $this->importEngine() === 'mysql' ? 1 : true;
         $importer = $this->beginImportOf($table, ['id', 'code', 'amount', 'ratio', 'flag', 'day', 'at', 'note', 'data', 'status']);
 
-        $this->assertSame(500, $importer->maxBatchRows());
+        // SQL Server binds at most 2,100 values: 2,000 of them over 10 columns.
+        $this->assertSame($this->importEngine() === 'sqlsrv' ? 200 : 500, $importer->maxBatchRows());
         $result = $importer->insertRows([
             [PHP_INT_MIN, 'min', '-9999999999.99', '-1.5', $flag, '2024-02-29', '2024-02-29 13:05:00.123', "emoji 😀 é ' \" \\ \n", new RawBytes($bytes), MissingValue::Value],
             [0, 'zero', '0.00', '0', $flag === 1 ? 0 : false, '1999-12-31', '2000-01-01 00:00:00', '', new RawBytes(''), 'set'],
@@ -275,8 +281,8 @@ trait RowImportIntegration
 
     public function test_a_failed_commit_leaves_nothing(): void
     {
-        if ($this->importEngine() === 'mysql') {
-            $this->markTestSkipped('MySQL and MariaDB have no deferred constraints.');
+        if (in_array($this->importEngine(), ['mysql', 'sqlsrv'], true)) {
+            $this->markTestSkipped('MySQL, MariaDB and SQL Server have no deferred constraints.');
         }
 
         $this->driver->executeQuery('CREATE TABLE dbs_parent (id INTEGER PRIMARY KEY)');
@@ -351,12 +357,17 @@ trait RowImportIntegration
                 UNIQUE KEY z_ab (a, b), UNIQUE KEY y_b (b))',
             'pgsql' => 'CREATE TABLE dbs_gen (id serial PRIMARY KEY, a int NOT NULL, b varchar(20), twice int GENERATED ALWAYS AS (a * 2) STORED,
                 CONSTRAINT z_ab UNIQUE (a, b), CONSTRAINT y_b UNIQUE (b))',
+            'sqlsrv' => 'CREATE TABLE dbs_gen (id int IDENTITY(1,1) PRIMARY KEY, a int NOT NULL, b varchar(20) NULL, twice AS (a * 2),
+                CONSTRAINT z_ab UNIQUE (a, b), CONSTRAINT y_b UNIQUE (b))',
             default => 'CREATE TABLE dbs_gen (id INTEGER PRIMARY KEY, a INT NOT NULL, b VARCHAR(20), twice INT GENERATED ALWAYS AS (a * 2) VIRTUAL,
                 CONSTRAINT z_ab UNIQUE (a, b), CONSTRAINT y_b UNIQUE (b))',
         });
 
         if ($this->importEngine() !== 'mysql') {
             $this->driver->executeQuery('CREATE UNIQUE INDEX dbs_gen_partial ON dbs_gen (a) WHERE a > 0');
+        }
+
+        if (in_array($this->importEngine(), ['pgsql', 'sqlite'], true)) {
             $this->driver->executeQuery('CREATE UNIQUE INDEX dbs_gen_lower ON dbs_gen (lower(b))');
         }
 
@@ -406,6 +417,7 @@ trait RowImportIntegration
         $this->assertSame(match ($this->importEngine()) {
             'mysql' => ['bigint', 'decimal(20,0)', 'decimal(9,2)', 'tinyint(1)', 'date', 'datetime', 'varchar(255)', 'longtext', 'longblob'],
             'pgsql' => ['bigint', 'numeric(20,0)', 'numeric(9,2)', 'boolean', 'date', 'timestamp', 'varchar(255)', 'text', 'bytea'],
+            'sqlsrv' => ['bigint', 'decimal(20,0)', 'decimal(9,2)', 'bit', 'date', 'datetime2', 'nvarchar(255)', 'nvarchar(max)', 'varbinary(max)'],
             default => ['INTEGER', 'TEXT', 'NUMERIC', 'INTEGER', 'TEXT', 'TEXT', 'TEXT', 'TEXT', 'BLOB'],
         }, $types);
     }

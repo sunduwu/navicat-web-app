@@ -47,6 +47,57 @@ enum DatabaseType: string
     }
 
     /**
+     * TLS modes a connection may use, each proven against a real server (Phase 8A).
+     * MySQL/MariaDB have no verify_ca: mysqlnd always checks the host name when it
+     * verifies a certificate.
+     *
+     * @return list<SslMode>
+     */
+    public function sslModes(): array
+    {
+        return match ($this) {
+            self::PostgreSQL => SslMode::cases(),
+            self::MySQL, self::MariaDB => [SslMode::Disable, SslMode::Prefer, SslMode::Require, SslMode::VerifyFull],
+            self::SQLServer => [SslMode::Disable, SslMode::Require, SslMode::VerifyFull],
+            self::SQLite => [SslMode::Disable],
+            self::Oracle, self::CockroachDB => [SslMode::Disable, SslMode::Prefer],
+        };
+    }
+
+    /**
+     * Whether uploaded CA / client certificate / key files are used. SQL Server verifies
+     * against the system trust store (ODBC Driver 17 takes no CA file).
+     */
+    public function acceptsTlsFiles(): bool
+    {
+        return in_array($this, [self::PostgreSQL, self::MySQL, self::MariaDB], true);
+    }
+
+    /**
+     * Whether a user's statement can run read-only (a read-only transaction or session).
+     * SQL Server has neither, so its query results cannot be exported (exports run read-only).
+     */
+    public function runsReadOnlyQueries(): bool
+    {
+        return $this !== self::SQLServer;
+    }
+
+    /**
+     * The TLS mode of a new connection: prefer where the engine offers it, else require
+     * (every SQL Server has a certificate), else disable.
+     */
+    public function defaultSslMode(): SslMode
+    {
+        $modes = $this->sslModes();
+
+        return match (true) {
+            in_array(SslMode::Prefer, $modes, true) => SslMode::Prefer,
+            in_array(SslMode::Require, $modes, true) => SslMode::Require,
+            default => SslMode::Disable,
+        };
+    }
+
+    /**
      * PHP extension the driver depends on.
      */
     public function requiredExtension(): string

@@ -26,6 +26,9 @@ final readonly class SqlDialect
      * @param  list<string>  $compoundObjects  CREATE <object> statements whose BEGIN … END body contains semicolons.
      * @param  bool  $compoundNeedsAtomic  Only BEGIN ATOMIC opens a body (PostgreSQL SQL-standard bodies).
      * @param  bool  $anonymousBlocks  BEGIN NOT ATOMIC … END is a compound statement (MariaDB).
+     * @param  bool  $goBatches  Batches end only at a line holding GO [count] (SQL Server, as in
+     *                           sqlcmd and SSMS); semicolons do not split.
+     * @param  bool  $transactSql  T-SQL heads: CREATE OR ALTER, PROC, ]] inside [name] (SQL Server).
      */
     public function __construct(
         public bool $backtickIdentifiers = false,
@@ -41,6 +44,8 @@ final readonly class SqlDialect
         public array $compoundObjects = [],
         public bool $compoundNeedsAtomic = false,
         public bool $anonymousBlocks = false,
+        public bool $goBatches = false,
+        public bool $transactSql = false,
     ) {}
 
     public static function for(DatabaseType $type): self
@@ -68,7 +73,7 @@ final readonly class SqlDialect
                 bracketIdentifiers: true,
                 compoundObjects: ['TRIGGER'],
             ),
-            DatabaseType::SQLServer => new self(bracketIdentifiers: true),
+            DatabaseType::SQLServer => new self(bracketIdentifiers: true, goBatches: true, transactSql: true),
             default => new self,
         };
     }

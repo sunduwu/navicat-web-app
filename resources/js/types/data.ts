@@ -18,6 +18,8 @@ export interface DataColumn {
     generated: boolean;
     /** Holds bytes: shown as binary, not edited as text. */
     binary: boolean;
+    /** Why the engine does not let the grid write it (e.g. "identity"), or null. */
+    readOnly: string | null;
 }
 
 export type SortDirection = 'asc' | 'desc';

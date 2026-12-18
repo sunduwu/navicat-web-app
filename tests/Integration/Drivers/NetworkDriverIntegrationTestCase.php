@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Integration\Drivers;
 
 use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Connection\SslConfig;
+use App\Enums\SslMode;
 use App\Exceptions\Database\AuthenticationFailedException;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionTimeoutException;
@@ -56,18 +58,25 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
             database: is_string($database) ? $database : null,
             connectTimeoutSeconds: is_int($timeout) ? $timeout : 5,
             queryTimeoutSeconds: 10,
+            ssl: ($overrides['ssl'] ?? null) instanceof SslMode ? new SslConfig($overrides['ssl']) : null,
         );
+    }
+
+    /**
+     * php.exe arguments that load this driver's extension in a child process.
+     *
+     * @return list<string>
+     */
+    protected function childPhpArguments(): array
+    {
+        return $this->requiredExtension() === 'pdo_pgsql' ? ['-d', 'extension=pdo_pgsql'] : [];
     }
 
     public function test_a_running_statement_is_cancelled_from_another_connection(): void
     {
         $config = $this->config();
         $prefix = $this->envPrefix();
-        $command = [PHP_BINARY];
-
-        if ($this->requiredExtension() === 'pdo_pgsql') {
-            $command = [...$command, '-d', 'extension=pdo_pgsql'];
-        }
+        $command = [PHP_BINARY, ...$this->childPhpArguments()];
 
         // Credentials travel in the child's environment, never on its command line.
         $environment = getenv() + [

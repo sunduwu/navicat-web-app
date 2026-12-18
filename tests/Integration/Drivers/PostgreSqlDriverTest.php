@@ -19,6 +19,7 @@ use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Enums\DatabaseObjectType;
 use App\Enums\ObjectAction;
 use App\Enums\SqlExportContent;
+use App\Enums\SslMode;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\SchemaChangeRejectedException;
@@ -35,6 +36,34 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
     use RowExportIntegration;
     use RowImportIntegration;
     use SqlExportIntegration;
+    use TlsIntegration;
+
+    protected function tlsEnvName(): string
+    {
+        return 'PGSQL';
+    }
+
+    public function test_tls_verify_ca_does_not_check_the_host_name(): void
+    {
+        $this->assertTrue($this->tlsConnect($this->tlsConfig(SslMode::VerifyCa, ['ca' => 'ca.pem'], host: '127.0.0.1'))->encrypted);
+        $this->assertTlsRefused($this->tlsConfig(SslMode::VerifyCa, ['ca' => 'wrong-ca.pem']));
+    }
+
+    public function test_tls_client_certificate_is_sent(): void
+    {
+        $config = $this->tlsConfig(SslMode::VerifyFull, ['ca' => 'ca.pem', 'cert' => 'client.pem', 'key' => 'client.key']);
+        $this->tlsConnect($config);
+
+        $driver = new PostgreSqlDriver;
+        $driver->connect($config);
+
+        try {
+            $result = $driver->executeQuery('SELECT client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+            $this->assertSame('/CN=dbstudio', $result->rows[0][0] ?? null);
+        } finally {
+            $driver->disconnect();
+        }
+    }
 
     private ?string $database = null;
 

@@ -1,6 +1,6 @@
 # Phase 8B — CockroachDB driver and SSH tunnels (design)
 
-Date: 2026-12-19. Status: draft, for the user's approval. Branch: `phase8b-cockroachdb-ssh`
+Date: 2026-12-19. Status: draft, builder check done, for the user's approval. Branch: `phase8b-cockroachdb-ssh`
 (from `main` at d37d69b, after the Phase 8A merge).
 
 ## Intent
@@ -159,10 +159,19 @@ Probed on the throwaway single node, through `pdo_pgsql`:
   server's. With **Trust this key** the browser sends the fingerprint back, and the
   server stores the key only if a fresh scan still returns a key with that fingerprint.
   Then the test runs normally.
+- **Unsaved connections** *(my call)*. The dialog's Test on settings without a profile
+  keeps no state on the server.
+  - **Trusting in the dialog.** Trust this key repeats the test with
+    `ssh.trustedFingerprint`. The server scans again and, if the fingerprint matches, uses
+    that key for this test only.
+  - **Saving.** The save request carries the same `ssh.trustedFingerprint`, and the server
+    scans once more before storing the key.
+  - **The rule.** The browser never sends a key, only a fingerprint the user confirmed, and
+    every stored key comes from a scan made by the server.
 - **Several keys.** When the server offers several key types, the first of ed25519, ecdsa,
   rsa is pinned *(my call)*.
 - **At connect.** `ssh` gets a temporary `known_hosts` holding only the pinned key, under
-  `HostKeyAlias=dbstudio-<profile id>`, with `StrictHostKeyChecking=yes`. The user's and the
+  a fixed `HostKeyAlias=dbstudio-tunnel` (the file holds only this one key), with `StrictHostKeyChecking=yes`. The user's and the
   system's known_hosts files are never read or written.
 - **A changed key.** A changed key fails with `ssh_host_key_changed`: "The SSH server's
   host key changed. If you expected this, forget the stored key and test again." Nothing
@@ -175,6 +184,11 @@ Probed on the throwaway single node, through `pdo_pgsql`:
   pinning.
 - **SSH ports.** A new `DB_CONNECTIONS_SSH_ALLOWED_PORTS` lists the ports SSH may use.
   The default is 22 plus the ports in `DB_CONNECTIONS_ALLOWED_PORTS` *(my call)*.
+- **The database port behind the tunnel** is checked against the same port rule as a
+  direct connection (`DB_CONNECTIONS_ALLOWED_PORTS` and the engine defaults), so SSH does
+  not open ports the deployment did not allow. An IP literal behind the tunnel is also
+  checked against `blocked_cidrs` *(my call: security first; a setup that needs another
+  port adds it to the allow list)*.
 - **The database host behind the tunnel** is not resolved by the web server: the bastion
   resolves it. It must still pass the host syntax check, and an IP literal in the
   always-blocked ranges (cloud metadata, link-local, `0.0.0.0/8` and the rest of
@@ -197,8 +211,8 @@ Probed on the throwaway single node, through `pdo_pgsql`:
 - **Command.** The tunnel starts this argument list, with no shell:
 
   ```
-  <ssh> -N -T -F <empty config file> -o BatchMode=<yes for keys, no for passwords> -o StrictHostKeyChecking=yes
-    -o UserKnownHostsFile=<temp file> -o GlobalKnownHostsFile=<empty file> -o HostKeyAlias=dbstudio-<id>
+  <ssh> -N -T -F <empty config file> -o BatchMode=<yes for keys without passphrase, else no> -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=yes
+    -o UserKnownHostsFile=<temp file> -o GlobalKnownHostsFile=<empty file> -o HostKeyAlias=dbstudio-tunnel
     -o IdentitiesOnly=yes -o IdentityFile=<temp key file or none> -o PreferredAuthentications=<publickey|password>
     -o PubkeyAuthentication=<yes|no> -o PasswordAuthentication=<yes|no> -o KbdInteractiveAuthentication=no
     -o ExitOnForwardFailure=yes -o ConnectTimeout=<connect timeout> -o ServerAliveInterval=15 -o ServerAliveCountMax=2
@@ -225,7 +239,11 @@ Probed on the throwaway single node, through `pdo_pgsql`:
 
   The message names the SSH host, never a secret. Raw stderr is sanitized
   (`ErrorMessageSanitizer`) before it reaches a log.
-- **Lifetime.** The tunnel belongs to the manager's connection entry.
+- **One tunnel per profile per request** *(my call)*. PostgreSQL and CockroachDB open a
+  connection per database, so the manager shares one tunnel between the entries of the
+  same profile. Tunnels are keyed by profile id plus a fingerprint of the SSH settings and
+  pinned key, counted by reference, and stopped when the last entry closes.
+- **Lifetime.** Each tunnel belongs to the manager's connection entries that use it.
   - **Closed** with the driver by `close()`/`disconnectAll()`, by `__destruct`, and at the end of each request and queue job, which already disconnect everything.
   - **Stopping.** SIGTERM, then a kill after 2 s.
   - **Orphans.** Every tunnel writes `storage/app/private/ssh/<random>.pid` with its process id and start time. A process dying hard (a fatal error, a killed worker) would leave a tunnel behind, so the existing hourly `exports:prune` stops `ssh` processes from pid files older than the import timeout plus a margin, and deletes the files. It checks that the process is still an `ssh` from our command before stopping it *(my call)*.
@@ -258,15 +276,16 @@ Probed on the throwaway single node, through `pdo_pgsql`:
   - sizes are not shown
   - `rowid` is a hidden column: shown in the structure tab as hidden, not in the data grid unless needed as the key
   - the `crdb_internal`, `pg_extension` and `information_schema` schemas count as system schemas
-- **Values.** Everything the PostgreSQL driver does, plus integers beyond ±2⁵³ as text (shared fix, §7). `STRING`, `BYTES`, `JSONB`, `INET`, `UUID`, `GEOMETRY` (as text), arrays, `INTERVAL` and `TIMESTAMPTZ` are shown as PostgreSQL shows them.
+- **Values.** Everything the PostgreSQL driver does, plus integers beyond ±2⁵³ as text (shared fix, §8). `STRING`, `BYTES`, `JSONB`, `INET`, `UUID`, `GEOMETRY` (as text), arrays, `INTERVAL` and `TIMESTAMPTZ` are shown as PostgreSQL shows them.
 - **Data editing.** As PostgreSQL. A table without a primary key uses the hidden `rowid` as its key, so its rows can be edited and deleted *(my call: the alternative is a read-only grid)*.
 - **Table designer.**
   - **Statement by statement.** DDL is not transactional by default (`autocommit_before_ddl`), so the driver does not report `TransactionalDdl`. A plan runs statement by statement, like the MySQL family. The preview warns that a failure leaves the earlier statements applied, using the existing non-transactional path of 6A.
   - **Defaults and keys.** Statements use CockroachDB types (`INT8`, `STRING`, `BYTES` read back as PostgreSQL names are fine). A primary key change uses `ALTER TABLE … ALTER PRIMARY KEY USING COLUMNS (…)`.
-  - **Column type changes** run alone, never next to other statements of a plan, because of the paused-job failure probed.
+  - **Column type changes are applied on their own** *(my call)*. A plan that changes a column's type and anything else is refused with "Apply the type change on its own", so the user applies the two separately. The reason is the paused-job failure probed.
   - **Not offered:** changes CockroachDB refuses, such as an identity added to an existing column. They are locked with a reason, as 6A locks unsupported changes.
 - **Objects.**
   - **Editable:** views, materialized views, functions and procedures (SQL and PL/pgSQL), and triggers with enable/disable, through the PostgreSQL planner.
+  - **Saves stay atomic** *(my call)*. The PostgreSQL planner drops and recreates an object that cannot be replaced, so a save runs with `SET LOCAL autocommit_before_ddl = off` inside its transaction; the probe showed a `CREATE` then rolls back. An integration test per kind proves that a failed save keeps the old object. A kind for which this cannot be proven is saved as non-atomic, with the designer's warning.
   - **Not offered:** rename where CockroachDB refuses it. Each kind is proven by an integration test before it is offered.
   - **Sequences** are listed, as PostgreSQL lists them.
 - **Maintenance.** Analyze runs `ANALYZE`; Optimize and Vacuum are not offered.
@@ -275,13 +294,22 @@ Probed on the throwaway single node, through `pdo_pgsql`:
   - **Reading and SQL files.** Cursors as PostgreSQL. SQL files use PostgreSQL syntax that CockroachDB accepts, and `unique_rowid()` defaults are kept.
 - **Import.** The PostgreSQL path: one transaction, a savepoint per batch, proven at 300,000 rows. A retry error (40001) during an import fails the import with a clear message and keeps nothing *(my call: no partial retry inside the transaction)*. Sequences move forward as on PostgreSQL. `unique_rowid()` needs nothing.
 
-### 6. Engine catalogue and UI
+### 6. Profiles saved as PostgreSQL that point at CockroachDB
+
+Before 8B, a CockroachDB server could only be saved as PostgreSQL. Such a profile would
+behave wrongly: designer plans shown as atomic, `VACUUM` offered, ids changed. The
+PostgreSQL driver therefore checks `version()` at connect. When it reports CockroachDB, it
+refuses with "This server is CockroachDB. Edit the connection and choose CockroachDB as
+its type." *(my call: one edit fixes it, while a warning would leave every anti-goal in
+place)*.
+
+### 7. Engine catalogue and UI
 
 - CockroachDB is "Ready" when `pdo_pgsql` is loaded. SSH is shown per engine when the SSH client is found and SSH is enabled.
 - The explorer for CockroachDB lists databases, then schemas, then object groups, as for PostgreSQL. Types not offered are not listed.
 - The Welcome tab says 8B is done when it is.
 
-### 7. Integers beyond 2⁵³ (all engines)
+### 8. Integers beyond 2⁵³ (all engines)
 
 `AbstractPdoDriver` turns any PHP int outside ±9,007,199,254,740,991 into its decimal
 text before results, table pages and exports leave the driver. Exports keep writing it as a

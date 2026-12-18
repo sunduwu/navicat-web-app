@@ -1,6 +1,6 @@
 # Phase 8B — CockroachDB driver and SSH tunnels (design)
 
-Date: 2026-12-19. Status: draft, builder check done, for the user's approval. Branch: `phase8b-cockroachdb-ssh`
+Date: 2026-12-19. Status: approved by the user ("sigi aprob ang Phase 8B design"). Branch: `phase8b-cockroachdb-ssh`
 (from `main` at d37d69b, after the Phase 8A merge).
 
 ## Intent

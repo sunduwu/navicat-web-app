@@ -11,10 +11,15 @@ use App\Data\Database\Query\BinaryValue;
  * - non-finite floats become strings ("NaN", "INF");
  * - streams (PostgreSQL bytea, LOBs) and non-UTF-8 strings become BinaryValue;
  * - values of binary column types become BinaryValue even when they are valid UTF-8;
- * - integers beyond PHP_INT_MAX stay strings exactly as the driver returned them.
+ * - integers beyond PHP_INT_MAX stay strings exactly as the driver returned them;
+ * - integers beyond ±2^53 become strings, since a JavaScript number cannot hold them
+ *   exactly (CockroachDB's unique_rowid() keys, large PostgreSQL bigints).
  */
 final class PdoValueConverter
 {
+    /** The largest integer a JavaScript number holds exactly (Number.MAX_SAFE_INTEGER). */
+    public const MAX_SAFE_INTEGER = 9007199254740991;
+
     private const BINARY_TYPE_MARKERS = ['blob', 'binary', 'bytea', 'varbinary', 'geometry', 'point', 'polygon', 'linestring'];
 
     /**
@@ -35,7 +40,11 @@ final class PdoValueConverter
 
     public function convert(mixed $value, ?string $nativeType = null): bool|int|float|string|BinaryValue|null
     {
-        if ($value === null || is_bool($value) || is_int($value)) {
+        if (is_int($value)) {
+            return self::safeInteger($value);
+        }
+
+        if ($value === null || is_bool($value)) {
             return $value;
         }
 
@@ -59,6 +68,14 @@ final class PdoValueConverter
         }
 
         return $value;
+    }
+
+    /**
+     * The integer itself, or its decimal text when a browser could not hold it exactly.
+     */
+    public static function safeInteger(int $value): int|string
+    {
+        return $value > self::MAX_SAFE_INTEGER || $value < -self::MAX_SAFE_INTEGER ? (string) $value : $value;
     }
 
     /**

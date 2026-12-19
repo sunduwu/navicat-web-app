@@ -21,6 +21,12 @@ final class SslConfig
         #[SensitiveParameter] private readonly ?string $key = null,
     ) {}
 
+    /** The same files with another mode. */
+    public function withMode(SslMode $mode): self
+    {
+        return new self($mode, $this->ca, $this->cert, $this->key);
+    }
+
     public function enabled(): bool
     {
         return $this->mode !== SslMode::Disable;

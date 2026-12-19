@@ -9,6 +9,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
+use App\Data\Database\Connection\TunnelEndpoint;
 use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Query\QueryOptions;
 use App\Events\Database\ConnectionClosed;
@@ -20,7 +21,9 @@ use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\DriverNotRegisteredException;
 use App\Exceptions\Database\DriverUnavailableException;
 use App\Exceptions\Database\QueryExecutionException;
-use App\Exceptions\Database\UnsupportedFeatureException;
+use App\Exceptions\Database\SshTunnelException;
+use App\Services\Database\Ssh\SshTunnel;
+use App\Services\Database\Ssh\SshTunnelFactory;
 use App\Support\Database\ErrorMessageSanitizer;
 use Closure;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -52,9 +55,17 @@ use Throwable;
 final class DatabaseConnectionManager
 {
     /**
-     * @var array<string, array{driver: DatabaseDriverInterface, config: ConnectionConfig, fingerprint: string, lastUsedAt: float}>
+     * @var array<string, array{driver: DatabaseDriverInterface, config: ConnectionConfig, fingerprint: string, lastUsedAt: float, tunnel: string|null}>
      */
     private array $open = [];
+
+    /**
+     * SSH tunnels of this request, shared by the connections of one profile that go
+     * through the same SSH server to the same database server.
+     *
+     * @var array<string, array{tunnel: SshTunnel, users: int}>
+     */
+    private array $tunnels = [];
 
     /** @var Closure(): float */
     private readonly Closure $clock;
@@ -73,6 +84,8 @@ final class DatabaseConnectionManager
         private readonly ConnectionLimits $limits,
         #[\SensitiveParameter] private readonly string $fingerprintKey,
         ?Closure $clock = null,
+        private readonly ?SshTunnelFactory $tunnelFactory = null,
+        private readonly bool $sshEnabled = true,
     ) {
         $this->clock = $clock ?? static fn (): float => microtime(true);
     }
@@ -90,17 +103,26 @@ final class DatabaseConnectionManager
     {
         $started = ($this->clock)();
         $driver = null;
+        $tunnel = null;
 
         try {
             $prepared = $this->prepare($config);
+
+            if ($prepared->ssh !== null) {
+                // A test gets a tunnel of its own, gone when the test is.
+                $tunnel = $this->openTunnel($prepared);
+                $prepared = $prepared->withTunnel(new TunnelEndpoint('127.0.0.1', $tunnel->localPort()));
+            }
+
             $driver = $this->registry->make($prepared->type);
-            $driver->connect($prepared);
+            $this->connectDriver($driver, $prepared, $tunnel);
             $result = $driver->testConnection()->withLatency((($this->clock)() - $started) * 1000);
         } catch (Throwable $exception) {
             $safe = $this->toSafeException($exception, $config);
             $result = ConnectionTestResult::failed($safe->getMessage(), $safe->errorCode());
         } finally {
             $driver?->disconnect();
+            $tunnel?->stop();
         }
 
         $this->events->dispatch(new ConnectionTested($config->id, $config->type, $result->success, $result->errorCode));
@@ -139,13 +161,21 @@ final class DatabaseConnectionManager
         }
 
         $driver = null;
+        $tunnelKey = null;
 
         try {
             $prepared = $this->prepare($config);
+
+            if ($prepared->ssh !== null) {
+                $tunnelKey = $this->acquireTunnel($prepared);
+                $prepared = $prepared->withTunnel(new TunnelEndpoint('127.0.0.1', $this->tunnels[$tunnelKey]['tunnel']->localPort()));
+            }
+
             $driver = $this->registry->make($prepared->type);
-            $driver->connect($prepared);
+            $this->connectDriver($driver, $prepared, $tunnelKey === null ? null : $this->tunnels[$tunnelKey]['tunnel']);
         } catch (Throwable $exception) {
             $driver?->disconnect();
+            $this->releaseTunnel($tunnelKey);
             $safe = $this->toSafeException($exception, $config);
             $this->events->dispatch(new ConnectionFailed($config->id, $config->type, $config->database, $safe->errorCode()));
 
@@ -157,6 +187,7 @@ final class DatabaseConnectionManager
             'config' => $prepared,
             'fingerprint' => $fingerprint,
             'lastUsedAt' => ($this->clock)(),
+            'tunnel' => $tunnelKey,
         ];
 
         $this->events->dispatch(new ConnectionOpened($config->id, $config->type, $config->database, $config->host, $reconnecting));
@@ -224,16 +255,84 @@ final class DatabaseConnectionManager
             throw DriverUnavailableException::missingExtension($config->type);
         }
 
-        if ($config->ssh !== null) {
-            throw UnsupportedFeatureException::notYetAvailable('SSH tunneling', 8);
-        }
-
         $config = $config->withTimeouts(
             $this->clamp($config->connectTimeoutSeconds, $this->limits->connectTimeoutMax),
             $this->clamp($config->queryTimeoutSeconds, $this->limits->queryTimeoutMax),
         );
 
-        return $this->policy->authorize($config);
+        if ($config->ssh === null) {
+            return $this->policy->authorize($config);
+        }
+
+        if (! $this->sshEnabled || $this->tunnelFactory === null || $config->type->isFileBased()) {
+            throw new SshTunnelException('ssh_failed', 'SSH tunnels are turned off on this server.');
+        }
+
+        [$ssh, $target] = $this->policy->authorizeSsh($config->ssh, $config);
+
+        return $target->withSsh($ssh);
+    }
+
+    /**
+     * Connect the driver; when it fails behind a tunnel that says why (the database was
+     * unreachable from the SSH server, or ssh ended), that is the error reported.
+     *
+     * @throws Throwable
+     */
+    private function connectDriver(DatabaseDriverInterface $driver, ConnectionConfig $config, ?SshTunnel $tunnel): void
+    {
+        try {
+            $driver->connect($config);
+        } catch (Throwable $exception) {
+            $failure = $tunnel?->failure();
+
+            throw $failure ?? $exception;
+        }
+    }
+
+    private function openTunnel(ConnectionConfig $config): SshTunnel
+    {
+        if ($this->tunnelFactory === null || $config->ssh === null) {
+            throw new SshTunnelException('ssh_failed', 'SSH tunnels are turned off on this server.');
+        }
+
+        return $this->tunnelFactory->open($config->ssh, (string) $config->host, (int) $config->effectivePort(), $config->connectTimeoutSeconds);
+    }
+
+    /**
+     * The key of a running tunnel for this config, opened if needed, with one more user.
+     */
+    private function acquireTunnel(ConnectionConfig $config): string
+    {
+        $key = hash_hmac('sha256', (string) json_encode([
+            $config->id, $config->ssh?->__debugInfo(), $config->ssh?->password(), $config->ssh?->privateKey(), $config->ssh?->passphrase(),
+            $config->host, $config->effectivePort(),
+        ]), $this->fingerprintKey);
+
+        if (isset($this->tunnels[$key]) && ! $this->tunnels[$key]['tunnel']->isRunning()) {
+            $this->tunnels[$key]['tunnel']->stop();
+            unset($this->tunnels[$key]);
+        }
+
+        if (! isset($this->tunnels[$key])) {
+            $this->tunnels[$key] = ['tunnel' => $this->openTunnel($config), 'users' => 0];
+        }
+
+        $this->tunnels[$key]['users']++;
+
+        return $key;
+    }
+
+    private function releaseTunnel(?string $key): void
+    {
+        if ($key === null || ! isset($this->tunnels[$key])) {
+            return;
+        }
+
+        if (--$this->tunnels[$key]['users'] <= 0) {
+            $this->tunnels[$key]['tunnel']->stop();
+            unset($this->tunnels[$key]);
+        }
     }
 
     private function isAlive(DatabaseDriverInterface $driver, float $lastUsedAt): bool
@@ -264,6 +363,7 @@ final class DatabaseConnectionManager
             $this->logger->warning('Database driver failed to disconnect.', ['driver' => $entry['driver']::class, 'exception' => $exception::class]);
         }
 
+        $this->releaseTunnel($entry['tunnel']);
         $this->events->dispatch(new ConnectionClosed($entry['config']->id, $entry['config']->database, $reason));
     }
 
@@ -282,6 +382,11 @@ final class DatabaseConnectionManager
             ]);
 
             return new ConnectionFailedException('An unexpected error occurred while connecting to the database.');
+        }
+
+        // Our own wording, naming the SSH host only: nothing from ssh's output.
+        if ($exception instanceof SshTunnelException) {
+            return $exception;
         }
 
         $message = $this->sanitizer->sanitize($exception->getMessage(), $config);

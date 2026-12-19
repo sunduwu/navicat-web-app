@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Integration\Drivers;
 
 use App\Contracts\Database\DatabaseDriverInterface;
+use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\RowImportInterface;
 use App\Data\Database\Export\RawBytes;
 use App\Data\Database\Import\ImportBatchResult;
@@ -38,7 +39,7 @@ trait RowImportIntegration
     protected function importEngine(): string
     {
         return match ($this->driver->type()) {
-            DatabaseType::PostgreSQL => 'pgsql',
+            DatabaseType::PostgreSQL, DatabaseType::CockroachDB => 'pgsql',
             DatabaseType::SQLite => 'sqlite',
             DatabaseType::SQLServer => 'sqlsrv',
             default => 'mysql',
@@ -233,6 +234,7 @@ trait RowImportIntegration
     {
         $table = $this->createImportTable();
         $other = $this->makeDriver();
+        $this->assertInstanceOf(RecordEditorInterface::class, $other);
         $other->connect($this->config());
         $other->beginTransaction();
         $other->executeQuery("INSERT INTO dbs_imp (id, code) VALUES (5, 'other')");
@@ -256,7 +258,9 @@ trait RowImportIntegration
             $this->markTestSkipped('Only MySQL and MariaDB drop the connection for a large packet.');
         }
 
-        $packet = (int) $this->driver->executeQuery('SELECT @@max_allowed_packet')->rows[0][0];
+        $value = $this->driver->executeQuery('SELECT @@max_allowed_packet')->rows[0][0];
+        $this->assertIsNumeric($value);
+        $packet = (int) $value;
 
         if ($packet > 64 * 1024 * 1024) {
             $this->markTestSkipped('max_allowed_packet is too large to test here.');
@@ -281,8 +285,9 @@ trait RowImportIntegration
 
     public function test_a_failed_commit_leaves_nothing(): void
     {
-        if (in_array($this->importEngine(), ['mysql', 'sqlsrv'], true)) {
-            $this->markTestSkipped('MySQL, MariaDB and SQL Server have no deferred constraints.');
+        if (in_array($this->importEngine(), ['mysql', 'sqlsrv'], true) || $this->driver->type() === DatabaseType::CockroachDB) {
+            // CockroachDB: a COMMIT that fails with 40001 is test_a_retry_error_fails_the_import_and_keeps_nothing.
+            $this->markTestSkipped('MySQL, MariaDB, SQL Server and CockroachDB have no deferred constraints.');
         }
 
         $this->driver->executeQuery('CREATE TABLE dbs_parent (id INTEGER PRIMARY KEY)');
@@ -311,11 +316,17 @@ trait RowImportIntegration
             $this->markTestSkipped('Only PostgreSQL keeps sequences apart from the table.');
         }
 
-        $this->driver->executeQuery('CREATE TABLE dbs_seq (id serial PRIMARY KEY, v text)');
+        // CockroachDB's serial is unique_rowid(), with no sequence: only identity has one there.
+        $cockroach = $this->driver->type() === DatabaseType::CockroachDB;
+
+        if (! $cockroach) {
+            $this->driver->executeQuery('CREATE TABLE dbs_seq (id serial PRIMARY KEY, v text)');
+        }
+
         $this->driver->executeQuery('CREATE TABLE dbs_ident (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text)');
         $next = fn (string $table): int => $this->firstInt($this->driver->executeQuery("SELECT nextval(pg_get_serial_sequence('{$table}', 'id'))"));
 
-        foreach (['dbs_seq', 'dbs_ident'] as $name) {
+        foreach ($cockroach ? ['dbs_ident'] : ['dbs_seq', 'dbs_ident'] as $name) {
             $table = $this->importer()->importTable($this->table($name));
             $this->assertNotNull($table);
             $importer = $this->beginImportOf($table, ['id', 'v']);

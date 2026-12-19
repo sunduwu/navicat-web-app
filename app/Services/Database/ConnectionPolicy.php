@@ -6,6 +6,7 @@ namespace App\Services\Database;
 
 use App\Contracts\Network\HostResolverInterface;
 use App\Data\Database\Connection\ConnectionConfig;
+use App\Data\Database\Connection\SshTunnelConfig;
 use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionNotAllowedException;
 use Symfony\Component\HttpFoundation\IpUtils;
@@ -45,13 +46,67 @@ final class ConnectionPolicy
      * @param  array{allow_loopback?: bool, allow_private?: bool, allowed_cidrs?: list<string>, blocked_cidrs?: list<string>, allowed_ports?: list<int>}  $network
      * @param  list<string>  $sqliteAllowedPaths  Directories SQLite files may be opened from.
      * @param  list<string>  $protectedFiles  Files that may never be opened (the application database).
+     * @param  list<int>  $sshAllowedPorts  Ports an SSH server may listen on.
      */
     public function __construct(
         private readonly HostResolverInterface $resolver,
         private readonly array $network,
         private readonly array $sqliteAllowedPaths,
         private readonly array $protectedFiles = [],
+        private readonly array $sshAllowedPorts = [22],
     ) {}
+
+    /**
+     * Rules for a connection through an SSH tunnel.
+     *
+     * The SSH server is checked like a database host (resolved, every address allowed,
+     * the address pinned). The database behind it is reached by the SSH server, so its
+     * name is not resolved here; but its port must pass the port rule, and an IP literal
+     * must not be a metadata, link-local or reserved address, or in blocked_cidrs.
+     * Loopback and private addresses are allowed there: reaching the bastion's own
+     * network is the point of the tunnel.
+     *
+     * @return array{0: SshTunnelConfig, 1: ConnectionConfig} The SSH settings with the checked address, and the target config.
+     *
+     * @throws ConnectionNotAllowedException
+     * @throws ConnectionFailedException When the SSH host cannot be resolved.
+     */
+    public function authorizeSsh(SshTunnelConfig $ssh, ConnectionConfig $target): array
+    {
+        if ($ssh->port < 1 || $ssh->port > 65535 || ! in_array($ssh->port, $this->sshAllowedPorts, true)) {
+            throw new ConnectionNotAllowedException(sprintf('SSH port %d is not allowed by the server policy.', $ssh->port));
+        }
+
+        $address = $this->authorizeHost($ssh->host);
+
+        $this->authorizePort($target->effectivePort());
+        $host = trim((string) $target->host);
+
+        if (! $this->isValidHost($host)) {
+            throw new ConnectionNotAllowedException('The host name is not valid.');
+        }
+
+        $literal = $this->normalize($host);
+
+        if (filter_var($literal, FILTER_VALIDATE_IP) !== false) {
+            $reason = match (true) {
+                IpUtils::checkIp($literal, self::ALWAYS_BLOCKED) => 'link-local, metadata and reserved addresses are blocked',
+                IpUtils::checkIp($literal, $this->network['blocked_cidrs'] ?? []) => 'the address is blocked by the server policy',
+                default => null,
+            };
+
+            if ($reason !== null) {
+                throw new ConnectionNotAllowedException(sprintf('Connections to "%s" are not allowed: %s.', $host, $reason));
+            }
+        } elseif (preg_match('/(?:^|\.)(?:0x[0-9a-f]*|[0-9]+)$/i', $literal) === 1) {
+            // The SSH server resolves this name, and its resolver reads "2852039166",
+            // "0xa9fea9fe" or "0251.0376.0251.0376" as IPv4 addresses (inet_aton), which
+            // the check above would not see. No real host name ends in a numeric label.
+            throw new ConnectionNotAllowedException(sprintf('Connections to "%s" are not allowed: write the address behind the SSH tunnel as a dotted IP address or a host name.', $host));
+        }
+
+        return [$ssh->withResolvedAddress($address), $target->withResolvedAddress(null)];
+    }
 
     /**
      * @return ConnectionConfig The config, normalised (validated address / canonical file path).

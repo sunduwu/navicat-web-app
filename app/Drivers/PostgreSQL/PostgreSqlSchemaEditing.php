@@ -137,7 +137,7 @@ trait PostgreSqlSchemaEditing
         ];
     }
 
-    private function schemaGenerator(): PostgreSqlSchemaGenerator
+    protected function schemaGenerator(): PostgreSqlSchemaGenerator
     {
         return new PostgreSqlSchemaGenerator($this->quoteIdentifier(...), fn (string $value): string => $this->literal($value), $this->versionNum);
     }
@@ -170,7 +170,7 @@ trait PostgreSqlSchemaEditing
      * 'text'::type is a literal; allowlisted expressions stay expressions; anything else
      * is kept exactly as read.
      */
-    private function designerDefault(string $default): DefaultValue
+    protected function designerDefault(string $default): DefaultValue
     {
         if (preg_match("/^'((?:[^']|'')*)'(?:::[A-Za-z_][A-Za-z0-9_ ]*(?:\(\d+(?:,\d+)?\))?(?:\[\])*)?$/s", $default, $match) === 1) {
             return new DefaultValue(DefaultKind::Literal, str_replace("''", "'", $match[1]));

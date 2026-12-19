@@ -118,6 +118,23 @@ return [
     ],
 
     /*
+    | SSH tunnels (Phase 8B). The app starts the OpenSSH client with an argument list
+    | (never a shell); the path must be absolute and name ssh (ssh.exe). The SSH
+    | host is checked by the network rules above; the database behind the tunnel is
+    | reached from the SSH server, in its network.
+    */
+    'ssh' => [
+        'enabled' => (bool) env('DB_CONNECTIONS_SSH_ENABLED', true),
+        'binary' => (string) env('DB_CONNECTIONS_SSH_BINARY', PHP_OS_FAMILY === 'Windows' ? 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' : '/usr/bin/ssh'),
+        // Ports SSH may use. Empty = 22 plus DB_CONNECTIONS_ALLOWED_PORTS.
+        'allowed_ports' => array_values(array_map('intval', array_filter(explode(',', (string) env('DB_CONNECTIONS_SSH_ALLOWED_PORTS', ''))))),
+        // How long a tunnel may take to come up (handshake and authentication).
+        'start_timeout_seconds' => (int) env('DB_CONNECTIONS_SSH_START_TIMEOUT', 15),
+        // The PHP CLI that runs the askpass helper. Empty = this PHP, or the php beside it.
+        'php_binary' => (string) env('DB_CONNECTIONS_SSH_PHP', ''),
+    ],
+
+    /*
     | SQLite files are opened from the server's filesystem, so only files inside these
     | directories may be used. The application's own database is always refused.
     | Profiles store a path RELATIVE to the first directory, so server paths are never

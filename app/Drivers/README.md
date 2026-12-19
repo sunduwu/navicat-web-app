@@ -103,9 +103,10 @@ extension is loaded.
   MySQL and MariaDB run it in strict mode; PostgreSQL moves sequences past imported ids.
   `Pdo\PdoRowImport` holds what the engines share.
 
-## Implemented drivers (Phases 2 and 8A)
+## Implemented drivers (Phases 2, 8A and 8B)
 `MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver`,
-`SQLite\SqliteDriver` and `SQLServer\SqlServerDriver` (Phase 8A), all built on
+`SQLite\SqliteDriver`, `SQLServer\SqlServerDriver` (Phase 8A) and
+`CockroachDB\CockroachDbDriver` (Phase 8B), all built on
 `Pdo\AbstractPdoDriver`. Each one has a
 real-server contract test in `tests/Integration/Drivers/` (extend
 `DriverIntegrationTestCase`, or `NetworkDriverIntegrationTestCase` for server
@@ -127,8 +128,23 @@ an error. Differences the shared code allows for:
   `TRY_CONVERT` refuses before inserting, because a failed conversion ends the whole
   transaction. See `docs/phase-8a-sqlserver-ssl.md` for the limits.
 
+### CockroachDB (Phase 8B)
+`CockroachDbDriver` extends `PostgreSqlDriver` and overrides through protected hooks
+there (`checkServer`, `afterReadOnlyBegin`, `runsNonQueriesOutsideTransaction`,
+`systemSchemas`, `schemaGenerator`, `objectDdlIsTransactional`,
+`afterObjectTransactionBegin`, `snapshotBeginSql`, `primaryKeyInCreateTable`,
+`exportsConstraint`). `CockroachDbSchemaGenerator` makes designer plans non-atomic
+(type changes alone, `ALTER PRIMARY KEY`); `CockroachDbDataTransfer` holds the export and
+import differences. Read-only work runs with `SET LOCAL autocommit_before_ddl = off`.
+See `docs/phase-8b-cockroachdb-ssh.md` for the limits.
+
+### SSH tunnels (Phase 8B)
+`DatabaseConnectionManager` opens an `Ssh\SshTunnel` (OpenSSH `ssh -N -L`, shared per
+profile while requests overlap) and hands the driver a `TunnelEndpoint` through
+`ConnectionConfig`. Drivers connect to the local port; PostgreSQL and CockroachDB also
+send the real host name for verify_full (`DatabaseType::verifiesNameThroughTunnel()`).
+
 ## Known limitations
-- SSH tunnels are rejected with "planned for Phase 8"; there is no tunnel provider yet (Phase 8B).
 - The manager does not check *who* may use a connection. Callers must authorize the
   saved profile with `ConnectionProfilePolicy` first. `ConnectionProfileService` and
   `DatabaseMetadataService` are the entry points that do this correctly.

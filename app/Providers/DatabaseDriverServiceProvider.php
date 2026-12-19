@@ -23,6 +23,8 @@ use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use App\Services\Database\MetadataCache;
 use App\Services\Database\QueryRunRegistry;
+use App\Services\Database\Ssh\SshHostKeyScanner;
+use App\Services\Database\Ssh\SshTunnelFactory;
 use App\Services\Export\ExportWorkerMonitor;
 use App\Support\Database\ErrorMessageSanitizer;
 use App\Support\Network\DnsHostResolver;
@@ -63,6 +65,8 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         $this->app->singleton(EngineCatalog::class, fn (Application $app): EngineCatalog => new EngineCatalog(
             $app->make(DatabaseDriverFactory::class),
             $app->make(ExtensionInspector::class),
+            (bool) $this->config($app)->get('database-connections.ssh.enabled', true)
+                && SshTunnelFactory::usableBinary((string) $this->config($app)->get('database-connections.ssh.binary')),
         ));
 
         $this->app->singleton(HostResolverInterface::class, DnsHostResolver::class);
@@ -76,11 +80,14 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             /** @var list<string> $sqlitePaths */
             $sqlitePaths = (array) $config->get('database-connections.sqlite.allowed_paths', []);
 
+            $sshPorts = array_values(array_filter(array_map('intval', (array) $config->get('database-connections.ssh.allowed_ports', []))));
+
             return new ConnectionPolicy(
                 $app->make(HostResolverInterface::class),
                 $network,
                 $sqlitePaths,
                 $this->applicationDatabaseFiles($config),
+                $sshPorts !== [] ? $sshPorts : array_values(array_unique([22, ...($network['allowed_ports'] ?? [])])),
             );
         });
 
@@ -101,8 +108,24 @@ class DatabaseDriverServiceProvider extends ServiceProvider
                 $app->make(LoggerInterface::class),
                 ConnectionLimits::fromConfig($settings),
                 (string) $config->get('app.key'),
+                null,
+                $app->make(SshTunnelFactory::class),
+                (bool) $config->get('database-connections.ssh.enabled', true),
             );
         });
+
+        $this->app->singleton(SshTunnelFactory::class, fn (Application $app): SshTunnelFactory => new SshTunnelFactory(
+            (string) $this->config($app)->get('database-connections.ssh.binary'),
+            self::sshRuntimeDirectory(),
+            resource_path('ssh'),
+            self::askpassPhp((string) $this->config($app)->get('database-connections.ssh.php_binary', '')),
+            (int) $this->config($app)->get('database-connections.ssh.start_timeout_seconds', 15),
+        ));
+
+        $this->app->singleton(SshHostKeyScanner::class, fn (Application $app): SshHostKeyScanner => new SshHostKeyScanner(
+            (string) $this->config($app)->get('database-connections.ssh.binary'),
+            self::sshRuntimeDirectory(),
+        ));
 
         $this->app->singleton(CredentialEncryptionService::class, function (Application $app): CredentialEncryptionService {
             $config = $this->config($app);
@@ -207,5 +230,35 @@ class DatabaseDriverServiceProvider extends ServiceProvider
         }
 
         return $files;
+    }
+
+    private static function sshRuntimeDirectory(): string
+    {
+        return storage_path('app'.DIRECTORY_SEPARATOR.'private'.DIRECTORY_SEPARATOR.'ssh');
+    }
+
+    /**
+     * The PHP CLI that runs the askpass helper: the configured one, else this PHP when it
+     * is the CLI, else the php next to it (a web server SAPI is not a CLI).
+     */
+    private static function askpassPhp(string $configured): string
+    {
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        $cli = PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php';
+
+        if (strtolower(basename(PHP_BINARY)) === $cli) {
+            return PHP_BINARY;
+        }
+
+        foreach ([dirname(PHP_BINARY), PHP_BINDIR] as $directory) {
+            if (is_file($directory.DIRECTORY_SEPARATOR.$cli)) {
+                return $directory.DIRECTORY_SEPARATOR.$cli;
+            }
+        }
+
+        return PHP_BINARY;
     }
 }

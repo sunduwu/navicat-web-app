@@ -24,7 +24,7 @@ use PDOStatement;
  */
 trait SqlServerRowExport
 {
-    /** @var list<mixed> The current row of the export's result, bound per column. */
+    /** @var array<int, mixed> The current row of the export's result, bound per column. */
     private array $exportBound = [];
 
     private const NUMERIC_TYPES = ['int', 'bigint', 'smallint', 'tinyint', 'bit', 'decimal', 'numeric', 'money', 'smallmoney', 'float', 'real'];
@@ -101,7 +101,7 @@ trait SqlServerRowExport
 
     protected function nextRow(PDOStatement $statement): ?array
     {
-        return $statement->fetch(PDO::FETCH_BOUND) === false ? null : $this->exportBound;
+        return $statement->fetch(PDO::FETCH_BOUND) === false ? null : array_values($this->exportBound);
     }
 
     protected function exportColumn(string $name, ?string $resultType, ?string $declaredType): ExportColumn

@@ -48,6 +48,21 @@ final class ConnectionProfilePresenter
                 'cert' => $profile->ssl_meta['cert'] ?? null,
                 'hasKey' => $profile->hasSslKey(),
             ],
+            // SSH tunnel: secrets are only said to exist; the host key by its fingerprint.
+            'ssh' => [
+                'enabled' => $profile->ssh_enabled,
+                'host' => $profile->ssh_host,
+                'port' => $profile->ssh_port,
+                'username' => $profile->ssh_username,
+                'auth' => $profile->ssh_auth,
+                'hasPassword' => $profile->hasSshSecret('ssh_password'),
+                'hasKey' => $profile->hasSshSecret('ssh_private_key'),
+                'hasPassphrase' => $profile->hasSshSecret('ssh_passphrase'),
+                'hostKey' => $profile->ssh_host_key === null ? null : [
+                    'algorithm' => strtok($profile->ssh_host_key, ' ') ?: null,
+                    'fingerprint' => $profile->ssh_host_key_fingerprint,
+                ],
+            ],
             'connectTimeout' => $profile->connect_timeout,
             'queryTimeout' => $profile->query_timeout,
             'hasPassword' => $profile->hasPassword(),
@@ -91,6 +106,7 @@ final class ConnectionProfilePresenter
             'serverVersion' => $result->serverVersion,
             'latencyMs' => $result->latencyMs,
             'encrypted' => $result->encrypted,
+            ...($result->hostKey === null ? [] : ['hostKey' => $result->hostKey->toArray()]),
         ];
     }
 }

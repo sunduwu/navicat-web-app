@@ -114,7 +114,7 @@ trait SqlExportIntegration
     {
         // The two sessions have different time zones on purpose; compare the moments.
         match ($driver->type()) {
-            DatabaseType::PostgreSQL => $driver->executeQuery("SET timezone = 'UTC'"),
+            DatabaseType::PostgreSQL, DatabaseType::CockroachDB => $driver->executeQuery("SET timezone = 'UTC'"),
             DatabaseType::MySQL, DatabaseType::MariaDB => $driver->executeQuery("SET SESSION time_zone = '+00:00'"),
             default => null,
         };

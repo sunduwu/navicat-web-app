@@ -39,6 +39,8 @@ final class TableDataPresenter
                 'binary' => $column->binary,
                 // Engine-specific reason it cannot be edited (e.g. "identity"), or null.
                 'readOnly' => $column->readOnly,
+                // Hidden by the engine (CockroachDB's rowid): the grid starts with it hidden.
+                'hidden' => $column->hidden,
             ], $shape->columns),
             // Cells are JSON-safe values (BinaryValue serializes to a typed object).
             'rows' => $page->result->rows,

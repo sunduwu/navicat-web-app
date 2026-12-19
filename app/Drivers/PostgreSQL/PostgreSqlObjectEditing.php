@@ -58,7 +58,8 @@ trait PostgreSqlObjectEditing
 
                     return ($materialized ? 'CREATE MATERIALIZED VIEW ' : 'CREATE OR REPLACE VIEW ')
                         .$row['name'].$options." AS\n".$body
-                        .($materialized && ! in_array($row['populated'], [true, 't', 1, '1'], true) ? "\nWITH NO DATA" : '');
+                        // Only a definite "not populated": CockroachDB reports NULL for every view.
+                        .($materialized && in_array($row['populated'], [false, 'f', 0, '0'], true) ? "\nWITH NO DATA" : '');
 
                 case DatabaseObjectType::Function:
                 case DatabaseObjectType::Procedure:
@@ -295,7 +296,7 @@ trait PostgreSqlObjectEditing
      * The routine's oid: its lookup name when given (the explorer's specific name), else
      * the only routine of that kind and name in the schema.
      */
-    private function routineOid(ObjectReference $routine): ?string
+    protected function routineOid(ObjectReference $routine): ?string
     {
         $lookup = $routine->lookupName;
 

@@ -86,6 +86,7 @@ final class MetadataPresenter
                 'collation' => $column->collation,
                 'comment' => $column->comment,
                 'generationExpression' => $column->generationExpression,
+                'hidden' => $column->hidden,
             ], $columns),
             'indexes' => array_map(static fn (IndexInfo $index): array => [
                 'name' => $index->name,

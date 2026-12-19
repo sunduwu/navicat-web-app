@@ -385,6 +385,54 @@ new line', {$bytes}),
         $this->manyRows($id, $place, $select);
     }
 
+    public function test_cockroachdb(): void
+    {
+        if (! extension_loaded('pdo_pgsql') || $this->env('DB_IT_COCKROACH_HOST') === '' || $this->env('DB_IT_COCKROACH_USERNAME') === '') {
+            $this->markTestSkipped('DB_IT_COCKROACH_* is not configured or pdo_pgsql is not loaded.');
+        }
+
+        $host = $this->env('DB_IT_COCKROACH_HOST');
+        $port = (int) ($this->env('DB_IT_COCKROACH_PORT') !== '' ? $this->env('DB_IT_COCKROACH_PORT') : '26257');
+        $username = $this->env('DB_IT_COCKROACH_USERNAME');
+        $password = $this->env('DB_IT_COCKROACH_PASSWORD');
+        $open = static fn (string $name): PDO => new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s;sslmode=require;connect_timeout=5', $host, $port, $name), $username, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $admin = $open('defaultdb');
+        $databases = [];
+
+        foreach (['db', 'copy'] as $which) {
+            $databases[$which] = 'dbstudio_it_roundtrip_'.bin2hex(random_bytes(3));
+            $admin->exec("CREATE DATABASE \"{$databases[$which]}\"");
+        }
+
+        $this->cleanup[] = static function () use ($admin, $databases): void {
+            gc_collect_cycles();
+
+            foreach ($databases as $name) {
+                $admin->exec("DROP DATABASE IF EXISTS \"{$name}\" CASCADE");
+            }
+        };
+        $scratch = $open($databases['db']);
+
+        foreach (self::fixture('pgsql') as $sql) {
+            $scratch->exec($sql);
+        }
+
+        $id = $this->createAndConnect([
+            'name' => 'IT CockroachDB', 'type' => 'cockroachdb', 'host' => $host, 'port' => $port,
+            'username' => $username, 'password' => $password, 'database' => 'defaultdb',
+            'ssl_mode' => 'require', 'connect_timeout' => 5,
+        ]);
+        $place = ['database' => $databases['db'], 'schema' => 'public'];
+        $select = self::reader($scratch);
+        $this->roundTrip($id, $place, $select, static fn (string $sql) => $scratch->exec($sql));
+
+        $sql = $this->export($id, $place + ['format' => 'sql', 'source' => ['kind' => 'tables', 'tables' => ['src']], 'options' => ['content' => 'structure_and_data', 'dropTables' => false]]);
+        $this->import($id, 'src.sql', 'sql', $sql, ['database' => $databases['copy'], 'schema' => 'public', 'table' => null]);
+        $this->assertSame($select('SELECT * FROM src ORDER BY id'), self::reader($open($databases['copy']))('SELECT * FROM src ORDER BY id'));
+
+        $this->manyRows($id, $place, $select);
+    }
+
     public function test_sql_server(): void
     {
         if (! extension_loaded('pdo_sqlsrv') || $this->env('DB_IT_SQLSRV_HOST') === '' || $this->env('DB_IT_SQLSRV_USERNAME') === '') {

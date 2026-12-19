@@ -2,7 +2,7 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status:** Phases 1 (Foundation) to 7 (Import and Export) are complete. Phase 8 (Advanced engines) is in progress: 8A (SQL Server and SSL certificates) is done; 8B (CockroachDB and SSH tunnels) and 8C (Oracle) are next.
+**Status:** Phases 1 (Foundation) to 7 (Import and Export) are complete. Phase 8 (Advanced engines) is in progress: 8A (SQL Server and SSL certificates) and 8B (CockroachDB and SSH tunnels) are done; 8C (Oracle) is next.
 
 - Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
 - Phase 3 adds the lazily loaded database explorer (databases, schemas, tables, views, procedures, functions, triggers) with a metadata cache and database-wide object search, a Structure tab for columns, indexes and foreign keys, and a Definition tab for routine and trigger source. See [docs/phase-3-database-explorer.md](docs/phase-3-database-explorer.md).
@@ -12,6 +12,7 @@ A browser-based database management workspace inspired by Navicat. See `CLAUDE.m
 - Phase 6B adds object management: views, materialized views, procedures, functions and triggers edited as their `CREATE` statement with a checked preview; running routines with bound parameters; and table Analyze, Optimize and Vacuum. See [docs/phase-6b-object-management.md](docs/phase-6b-object-management.md).
 - Phase 7A adds background exports of tables, selected rows, several tables and full query results to CSV, TXT, JSON, XML, SQL and Excel. They need a queue worker: see [docs/phase-7a-export.md](docs/phase-7a-export.md).
 - Phase 8A adds Microsoft SQL Server (2016 SP1 or later) as a full engine, and uploaded TLS certificates (CA, client certificate, key) with verify modes for PostgreSQL, MySQL and MariaDB. SQL Server needs the `pdo_sqlsrv` extension in the web server and the worker: see [docs/phase-8a-sqlserver-ssl.md](docs/phase-8a-sqlserver-ssl.md).
+- Phase 8B adds CockroachDB (v24.1 or later) as a full engine, and SSH tunnels for every network engine through the OpenSSH client, with password or key login and the server's host key trusted per connection. See [docs/phase-8b-cockroachdb-ssh.md](docs/phase-8b-cockroachdb-ssh.md).
 - Phase 7B adds imports: CSV, TXT, JSON, XML and Excel files into an existing or a new table (column mapping, preview, duplicates, bad rows reported or skipped, rejected rows to download), and SQL files run statement by statement. The same worker reads and imports them: see [docs/phase-7b-import.md](docs/phase-7b-import.md).
 - Verification is still incomplete: MySQL has only been tested against MariaDB 10.1 (no MySQL 8 server is available); PostgreSQL and SQLite are tested against real servers.
 

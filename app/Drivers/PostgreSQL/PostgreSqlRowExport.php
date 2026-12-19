@@ -35,7 +35,8 @@ trait PostgreSqlRowExport
     protected function openSnapshot(QueryOptions $options): void
     {
         $pdo = $this->pdo();
-        $pdo->exec('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        $pdo->exec($this->snapshotBeginSql());
+        $this->afterReadOnlyBegin($pdo);
         $pdo->exec('SET LOCAL statement_timeout = '.($options->timeoutSeconds * 1000));
         // Every digit of a float (the default only from PostgreSQL 12), unambiguous dates.
         $pdo->exec('SET LOCAL extra_float_digits = 3');
@@ -44,6 +45,24 @@ trait PostgreSqlRowExport
         $pdo->exec("SET LOCAL client_encoding = 'UTF8'");
         // The first query takes the snapshot.
         $this->firstRow('SELECT 1');
+    }
+
+    /** The statement that opens an export's snapshot. */
+    protected function snapshotBeginSql(): string
+    {
+        return 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
+    }
+
+    /** Whether the primary key goes in CREATE TABLE (else it is added after the rows). */
+    protected function primaryKeyInCreateTable(): bool
+    {
+        return false;
+    }
+
+    /** Whether a constraint of the table goes in the file (pg_constraint contype and definition). */
+    protected function exportsConstraint(string $type, string $definition): bool
+    {
+        return true;
     }
 
     protected function closeSnapshot(QueryOptions $options): void
@@ -251,9 +270,14 @@ trait PostgreSqlRowExport
         $hidden = $this->versionNum >= 110000 ? 'AND NOT EXISTS (SELECT 1 FROM pg_constraint p WHERE p.oid = c.conparentid AND p.conrelid = c.conrelid)' : '';
 
         foreach ($this->select("SELECT c.conname AS name, c.contype AS type, pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c WHERE c.conrelid = ?::oid AND c.contype IN ('p', 'u', 'x', 'c', 'f') {$hidden} ORDER BY c.contype, c.conname", [$oid]) as $constraint) {
+            if (! $this->exportsConstraint((string) $constraint['type'], (string) $constraint['definition'])) {
+                continue;
+            }
+
             $definition = 'CONSTRAINT '.$this->quoteIdentifier((string) $constraint['name']).' '.$constraint['definition'];
 
-            if ($constraint['type'] === 'c' && ! str_contains((string) $constraint['definition'], 'NOT VALID')) {
+            if (($constraint['type'] === 'c' && ! str_contains((string) $constraint['definition'], 'NOT VALID'))
+                || ($constraint['type'] === 'p' && $this->primaryKeyInCreateTable())) {
                 $lines[] = '    '.$definition;
             } elseif ($constraint['type'] === 'f') {
                 $references[] = 'ALTER TABLE '.$target.' ADD '.$definition;
@@ -326,7 +350,7 @@ trait PostgreSqlRowExport
     /**
      * @return list<array<string, mixed>>
      */
-    private function exportedColumns(string $oid): array
+    protected function exportedColumns(string $oid): array
     {
         $identity = $this->versionNum >= 100000 ? 'a.attidentity' : "''";
         $generated = $this->versionNum >= 120000 ? 'a.attgenerated' : "''";

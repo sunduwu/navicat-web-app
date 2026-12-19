@@ -159,6 +159,8 @@ const columnDefs = computed<ColDef<GridRow>[]>(() => [
     ...props.columns.map(
         (column, index): ColDef<GridRow> => ({
             colId: String(index),
+            // CockroachDB's rowid: read for row keys, not shown.
+            hide: column.hidden === true,
             headerName: column.name + sortMark(column.name),
             headerTooltip: describe(column) + (props.canSort ? '\nClick to sort.' : '\nApply or discard your changes to sort.'),
             valueGetter: (params) => cellValue(params.data, index),

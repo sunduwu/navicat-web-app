@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$DBSTUDIO_PHP" -n "$(dirname "$0")/askpass.php"

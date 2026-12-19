@@ -52,7 +52,7 @@ class ConnectionProfileController extends Controller
         Gate::authorize('create', ConnectionProfile::class);
         $user = $this->user($request);
 
-        $profile = $this->profiles->create($user, $request->profileAttributes(), $request->password(), $request->certificateChanges());
+        $profile = $this->profiles->create($user, $request->profileAttributes(), $request->password(), $request->certificateChanges(), $request->sshChanges(), $request->trustedFingerprint());
 
         return response()->json(['data' => $this->presenter->present($user, $profile)], 201);
     }
@@ -65,7 +65,17 @@ class ConnectionProfileController extends Controller
         $newPassword = $request->password();
         $replace = $newPassword !== null || $request->clearsPassword();
 
-        $profile = $this->profiles->update($user, $connection, $request->profileAttributes(), $replace, $newPassword, $request->certificateChanges());
+        $profile = $this->profiles->update($user, $connection, $request->profileAttributes(), $replace, $newPassword, $request->certificateChanges(), $request->sshChanges(), $request->trustedFingerprint());
+
+        return response()->json(['data' => $this->presenter->present($user, $profile)]);
+    }
+
+    public function forgetHostKey(Request $request, ConnectionProfile $connection): JsonResponse
+    {
+        Gate::authorize('update', $connection);
+        $user = $this->user($request);
+
+        $profile = $this->profiles->forgetHostKey($user, $connection);
 
         return response()->json(['data' => $this->presenter->present($user, $profile)]);
     }

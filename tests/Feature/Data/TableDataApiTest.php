@@ -154,6 +154,26 @@ class TableDataApiTest extends TestCase
         $this->assertSame(50, $request->offset());
     }
 
+    public function test_a_hidden_key_column_is_read_and_marked_hidden(): void
+    {
+        // CockroachDB's rowid on a table without a primary key.
+        FakeDriver::$columns = [
+            new ColumnInfo('a', 1, 'bigint', true),
+            new ColumnInfo('rowid', 2, 'bigint', false, 'unique_rowid()', autoIncrement: true, primaryKey: true, hidden: true),
+        ];
+        FakeDriver::$indexes = [new IndexInfo('loose_pkey', ['rowid'], unique: true, primary: true)];
+        FakeDriver::$tableData = new QueryResult([new ResultColumn('a'), new ResultColumn('rowid')], [[1, '1237232836194271233']], 1.0);
+        $this->markConnected();
+
+        $this->data('rows')->assertOk()
+            ->assertJsonPath('data.columns.0.hidden', false)
+            ->assertJsonPath('data.columns.1.hidden', true)
+            ->assertJsonPath('data.key', ['rowid'])
+            ->assertJsonPath('data.rows', [[1, '1237232836194271233']]);
+
+        $this->assertSame(['a', 'rowid'], FakeDriver::$tableDataRequests[0]->columns, 'The hidden key is still read.');
+    }
+
     public function test_sort_filter_and_search_reach_the_driver(): void
     {
         $this->markConnected();

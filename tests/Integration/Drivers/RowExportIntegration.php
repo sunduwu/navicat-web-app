@@ -42,7 +42,7 @@ trait RowExportIntegration
 
     protected function isPostgres(): bool
     {
-        return $this->driver->type() === DatabaseType::PostgreSQL;
+        return in_array($this->driver->type(), [DatabaseType::PostgreSQL, DatabaseType::CockroachDB], true);
     }
 
     /**

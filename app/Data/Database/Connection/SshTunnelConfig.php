@@ -8,8 +8,12 @@ use LogicException;
 use SensitiveParameter;
 
 /**
- * SSH tunnel settings. Tunnelling itself is implemented in Phase 8; until then the
- * DatabaseConnectionManager rejects configurations that enable it.
+ * SSH tunnel settings of one connection (Phase 8B).
+ *
+ * Exactly one way to authenticate is set: a password, or a private key (with an optional
+ * passphrase). $hostKey is the pinned public key line; without it no tunnel is opened.
+ * $resolvedAddress is the SSH host's address as ConnectionPolicy checked it: the key scan
+ * and the tunnel both use it, so DNS cannot change between the check and the connection.
  */
 final class SshTunnelConfig
 {
@@ -20,7 +24,30 @@ final class SshTunnelConfig
         #[SensitiveParameter] private readonly ?string $password = null,
         #[SensitiveParameter] private readonly ?string $privateKey = null,
         #[SensitiveParameter] private readonly ?string $passphrase = null,
+        public readonly ?string $hostKey = null,
+        public readonly ?string $resolvedAddress = null,
     ) {}
+
+    public function usesKey(): bool
+    {
+        return $this->privateKey !== null;
+    }
+
+    /** The address to connect to: the one the policy checked, else the host. */
+    public function connectHost(): string
+    {
+        return $this->resolvedAddress ?? $this->host;
+    }
+
+    public function withResolvedAddress(?string $address): self
+    {
+        return new self($this->host, $this->port, $this->username, $this->password, $this->privateKey, $this->passphrase, $this->hostKey, $address);
+    }
+
+    public function withHostKey(?string $hostKey): self
+    {
+        return new self($this->host, $this->port, $this->username, $this->password, $this->privateKey, $this->passphrase, $hostKey, $this->resolvedAddress);
+    }
 
     public function password(): ?string
     {
@@ -49,6 +76,8 @@ final class SshTunnelConfig
             'password' => $this->password === null ? null : '[redacted]',
             'privateKey' => $this->privateKey === null ? null : '[redacted]',
             'passphrase' => $this->passphrase === null ? null : '[redacted]',
+            'hostKey' => $this->hostKey,
+            'resolvedAddress' => $this->resolvedAddress,
         ];
     }
 

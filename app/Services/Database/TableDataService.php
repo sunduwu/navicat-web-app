@@ -377,6 +377,7 @@ final class TableDataService
             binary: PdoValueConverter::isBinaryType((string) $column['dataType']),
             collation: is_string($column['collation'] ?? null) ? $column['collation'] : null,
             readOnly: $editor?->columnReadOnlyReason((string) $column['dataType'], (bool) ($column['autoIncrement'] ?? false)),
+            hidden: (bool) ($column['hidden'] ?? false),
         ), $structure['columns']));
 
         $kind = (string) $object['kind'];

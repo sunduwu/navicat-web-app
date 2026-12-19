@@ -8,7 +8,7 @@ import { useConnectionsStore } from '@/stores/connections';
 import type { DatabaseEngine } from '@/types';
 
 vi.mock('@/services/connections', () => ({
-    connectionsApi: { create: vi.fn(), update: vi.fn(), testSettings: vi.fn(), list: vi.fn() },
+    connectionsApi: { create: vi.fn(), update: vi.fn(), testSettings: vi.fn(), list: vi.fn(), forgetHostKey: vi.fn() },
 }));
 
 const api = vi.mocked(connectionsApi);
@@ -28,13 +28,15 @@ const engine = (type: string, label: string, extra: Partial<DatabaseEngine> = {}
     sslModes: ['disable', 'prefer', 'require', 'verify_full'],
     sslFiles: true,
     queryExport: true,
+    ssh: true,
     ...extra,
 });
 
 const engines = [
     engine('mysql', 'MySQL'),
     engine('sqlsrv', 'Microsoft SQL Server', { defaultPort: 1433, sslModes: ['disable', 'require', 'verify_full'], sslFiles: false }),
-    engine('sqlite', 'SQLite', { fileBased: true, defaultPort: null, sslModes: ['disable'], sslFiles: false }),
+    engine('sqlite', 'SQLite', { fileBased: true, defaultPort: null, sslModes: ['disable'], sslFiles: false, ssh: false }),
+    engine('pgsql', 'PostgreSQL', { defaultPort: 5432, ssh: false }),
     engine('oracle', 'Oracle', { available: false, driverRegistered: false, plannedPhase: 8 }),
 ];
 
@@ -47,7 +49,14 @@ const stored = {
 const savedProfile = {
     id: 7, name: 'TLS', color: null, folder: null, type: 'mysql', host: 'db', port: 3306, username: 'app', database: null,
     filePath: null, sslMode: 'verify_full', connectTimeout: 10, queryTimeout: 30, hasPassword: true, ssl: stored,
+    ssh: { enabled: false, host: null, port: 22, username: null, auth: null, hasPassword: false, hasKey: false, hasPassphrase: false, hostKey: null },
 };
+
+const tunnel = {
+    enabled: true, host: 'bastion.example.com', port: 22, username: 'tunnel', auth: 'key', hasPassword: false, hasKey: true, hasPassphrase: true,
+    hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:' + 'a'.repeat(43) },
+};
+
 
 async function openDialog(profile: Record<string, unknown> | null = null) {
     const store = useConnectionsStore();
@@ -221,5 +230,137 @@ describe('ConnectionDialog', () => {
 
         expect(wrapper.find('[data-testid="connection-test-result"]').text()).toContain('Access denied.');
         wrapper.unmount();
+    });
+
+    describe('SSH tunnel', () => {
+        const button = (wrapper: ReturnType<typeof mount>, label: string) => wrapper.findAll('button').find((candidate) => candidate.text().includes(label))!;
+
+        it('is offered only where the engine allows it', async () => {
+            const { wrapper } = await openDialog();
+            expect(wrapper.find('#cd-ssh-enabled').exists()).toBe(true);
+            expect(wrapper.text()).not.toContain('SSH tunnels arrive in Phase 8B');
+
+            await wrapper.find('#cd-type').setValue('sqlite');
+            expect(wrapper.find('#cd-ssh-enabled').exists()).toBe(false);
+
+            await wrapper.find('#cd-type').setValue('pgsql');
+            expect(wrapper.find('#cd-ssh-enabled').exists()).toBe(false);
+            wrapper.unmount();
+        });
+
+        it('sends a password tunnel untrimmed', async () => {
+            const { wrapper } = await openDialog();
+            api.create.mockResolvedValue({ id: 1, name: 'Prod' } as never);
+
+            await wrapper.find('#cd-name').setValue('Prod');
+            await wrapper.find('#cd-ssh-enabled').setValue(true);
+            await wrapper.find('#cd-ssh-host').setValue('bastion.example.com');
+            await wrapper.find('#cd-ssh-user').setValue('tunnel');
+            await wrapper.find('#cd-ssh-password').setValue(' pw with spaces ');
+            await wrapper.find('form').trigger('submit');
+
+            expect(api.create.mock.calls[0]?.[0].ssh).toEqual({
+                enabled: true, host: 'bastion.example.com', port: 22, username: 'tunnel', auth: 'password', password: ' pw with spaces ',
+            });
+            wrapper.unmount();
+        });
+
+        it('sends nothing for the tunnel when it is off', async () => {
+            const { wrapper } = await openDialog();
+            api.create.mockResolvedValue({ id: 1, name: 'Prod' } as never);
+
+            await wrapper.find('#cd-name').setValue('Prod');
+            await wrapper.find('form').trigger('submit');
+
+            expect(api.create.mock.calls[0]?.[0].ssh).toEqual({ enabled: false });
+            wrapper.unmount();
+        });
+
+        it('keeps, replaces and removes stored secrets', async () => {
+            const { wrapper } = await openDialog({ ssh: tunnel });
+            api.update.mockResolvedValue({ ...savedProfile, ssh: tunnel } as never);
+
+            expect(wrapper.find('[data-testid="ssh-key-stored"]').exists()).toBe(true);
+            expect(wrapper.text()).toContain('Trusted: ssh-ed25519 SHA256:');
+
+            await wrapper.find('form').trigger('submit');
+            await new Promise((resolve) => setTimeout(resolve));
+            const kept = api.update.mock.calls[0]?.[1].ssh;
+            expect(kept).toMatchObject({ enabled: true, auth: 'key' });
+            expect(kept).not.toHaveProperty('private_key');
+            expect(kept).not.toHaveProperty('passphrase');
+
+            useConnectionsStore().openEdit(7);
+            await wrapper.vm.$nextTick();
+            await wrapper.vm.$nextTick();
+            await wrapper.find('[data-testid="ssh-passphrase-remove"]').trigger('click');
+            const input = wrapper.find('#cd-ssh-key');
+            Object.defineProperty(input.element, 'files', { value: [new File(['-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n'], 'id_ed25519')] });
+            await input.trigger('change');
+            await new Promise((resolve) => setTimeout(resolve));
+            await wrapper.find('form').trigger('submit');
+
+            expect(api.update.mock.calls[1]?.[1].ssh).toMatchObject({ passphrase: null, private_key: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n' });
+            wrapper.unmount();
+        });
+
+        it('shows an unknown host key and trusts it on request', async () => {
+            const { wrapper } = await openDialog();
+            const fingerprint = 'SHA256:' + 'b'.repeat(43);
+            api.testSettings.mockResolvedValueOnce({
+                success: false, message: 'Not trusted yet.', errorCode: 'ssh_host_key_unverified', serverVersion: null, latencyMs: null, encrypted: false,
+                hostKey: { algorithm: 'ssh-ed25519', fingerprint },
+            });
+            api.testSettings.mockResolvedValueOnce({ success: true, message: 'ok', errorCode: null, serverVersion: '16', latencyMs: 4, encrypted: false });
+            api.create.mockResolvedValue({ id: 1, name: 'Prod' } as never);
+
+            await wrapper.find('#cd-name').setValue('Prod');
+            await wrapper.find('#cd-ssh-enabled').setValue(true);
+            await wrapper.find('#cd-ssh-host').setValue('bastion.example.com');
+            await wrapper.find('#cd-ssh-user').setValue('tunnel');
+            await wrapper.find('#cd-ssh-password').setValue('pw');
+            await button(wrapper, 'Test Connection').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve));
+
+            const panel = wrapper.find('[data-testid="ssh-host-key-unverified"]');
+            expect(panel.text()).toContain(fingerprint);
+            await button(wrapper, 'Trust this key').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve));
+
+            expect(api.testSettings.mock.calls[1]?.[0].ssh?.trusted_fingerprint).toBe(fingerprint);
+            expect(wrapper.find('[data-testid="ssh-host-key-unverified"]').exists()).toBe(false);
+
+            await wrapper.find('form').trigger('submit');
+            expect(api.create.mock.calls[0]?.[0].ssh?.trusted_fingerprint).toBe(fingerprint);
+            wrapper.unmount();
+        });
+
+        it('forgets a trusted key', async () => {
+            const { wrapper } = await openDialog({ ssh: tunnel });
+            api.forgetHostKey.mockResolvedValue({ ...savedProfile, ssh: { ...tunnel, hostKey: null } } as never);
+
+            await button(wrapper, 'Forget key').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve));
+
+            expect(api.forgetHostKey).toHaveBeenCalledWith(7);
+            expect(wrapper.text()).toContain('Not verified yet');
+            wrapper.unmount();
+        });
+
+        it('clears typed secrets when the dialog closes', async () => {
+            const { store, wrapper } = await openDialog();
+
+            await wrapper.find('#cd-ssh-enabled').setValue(true);
+            await wrapper.find('#cd-ssh-password').setValue('typed-secret');
+            store.closeDialog();
+            await wrapper.vm.$nextTick();
+            store.openCreate();
+            await wrapper.vm.$nextTick();
+            await wrapper.vm.$nextTick();
+            await wrapper.find('#cd-ssh-enabled').setValue(true);
+
+            expect((wrapper.find('#cd-ssh-password').element as HTMLInputElement).value).toBe('');
+            wrapper.unmount();
+        });
     });
 });

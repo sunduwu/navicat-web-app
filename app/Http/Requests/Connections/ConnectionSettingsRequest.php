@@ -30,6 +30,17 @@ abstract class ConnectionSettingsRequest extends FormRequest
     /** Relative path below the SQLite directory: name segments only, no "..". */
     private const FILE_PATTERN = '/^(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_\-. ]+(?:\/[A-Za-z0-9_\-. ]+)*$/';
 
+    /** SSH user name: never starts with "-", so it cannot be read as an option by ssh. */
+    public const SSH_USER_PATTERN = '/^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/';
+
+    /** A pinned key's fingerprint as ssh-keygen prints it. */
+    public const FINGERPRINT_PATTERN = '/^SHA256:[A-Za-z0-9+\/]{43}$/';
+
+    /** Private keys ssh reads: OpenSSH format, or PEM RSA / EC / PKCS#8. */
+    private const PRIVATE_KEY_PATTERN = '/-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----/';
+
+    public const SSH_KEY_MAX_BYTES = 16384;
+
     /** No control characters, ';' or quotes (DSN / conninfo separators). */
     private const SAFE_NAME_PATTERN = '/^[^\x00-\x1F\x7F;\'"\\\\]+$/u';
 
@@ -56,6 +67,17 @@ abstract class ConnectionSettingsRequest extends FormRequest
             'ssl_ca' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
             'ssl_cert' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
             'ssl_key' => $files ? ['sometimes', 'nullable', 'string', 'max:'.CertificateInspector::MAX_BYTES] : ['prohibited'],
+            // SSH tunnel: absent keeps what is stored. Secrets: absent keeps, null removes.
+            'ssh' => $fileBased ? ['prohibited'] : ['sometimes', 'array:enabled,host,port,username,auth,password,private_key,passphrase,trusted_fingerprint'],
+            'ssh.enabled' => ['sometimes', 'boolean'],
+            'ssh.host' => ['nullable', 'string', 'max:253', 'regex:'.self::HOST_PATTERN, 'required_if_accepted:ssh.enabled'],
+            'ssh.port' => ['nullable', 'integer', 'between:1,65535'],
+            'ssh.username' => ['nullable', 'string', 'regex:'.self::SSH_USER_PATTERN, 'required_if_accepted:ssh.enabled'],
+            'ssh.auth' => ['nullable', 'string', Rule::in(['password', 'key']), 'required_if_accepted:ssh.enabled'],
+            'ssh.password' => ['sometimes', 'nullable', 'string', 'max:1024'],
+            'ssh.private_key' => ['sometimes', 'nullable', 'string', 'max:'.self::SSH_KEY_MAX_BYTES],
+            'ssh.passphrase' => ['sometimes', 'nullable', 'string', 'max:1024'],
+            'ssh.trusted_fingerprint' => ['sometimes', 'nullable', 'string', 'regex:'.self::FINGERPRINT_PATTERN],
             'connect_timeout' => ['nullable', 'integer', 'between:1,'.(int) ($timeouts['connect_max'] ?? 60)],
             'query_timeout' => ['nullable', 'integer', 'between:1,'.(int) ($timeouts['query_max'] ?? 600)],
         ];
@@ -90,6 +112,8 @@ abstract class ConnectionSettingsRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            $this->validateSsh($validator);
+
             if ($validator->errors()->hasAny(['ssl_ca', 'ssl_cert', 'ssl_key'])) {
                 return;
             }
@@ -128,6 +152,102 @@ abstract class ConnectionSettingsRequest extends FormRequest
                 }
             }
         });
+    }
+
+    /**
+     * SSH checks that need more than one field, or what is already stored.
+     */
+    private function validateSsh(Validator $validator): void
+    {
+        if (! $this->exists('ssh') || $validator->errors()->has('ssh')) {
+            return;
+        }
+
+        $changes = $this->sshChanges();
+        $existing = $this->existingProfile();
+        $enabled = (bool) ($changes['ssh_enabled'] ?? ($existing !== null && $existing->ssh_enabled));
+
+        if (is_string($changes['ssh_private_key'] ?? null) && preg_match(self::PRIVATE_KEY_PATTERN, $changes['ssh_private_key']) !== 1) {
+            $validator->errors()->add('ssh.private_key', 'This is not a private key ssh can read (OpenSSH or PEM format).');
+        }
+
+        if (! $enabled) {
+            return;
+        }
+
+        if (! (bool) config('database-connections.ssh.enabled', true)) {
+            $validator->errors()->add('ssh.enabled', 'SSH tunnels are turned off on this server.');
+
+            return;
+        }
+
+        $type = DatabaseType::tryFrom((string) $this->input('type'));
+
+        if ($type !== null && ! $type->verifiesNameThroughTunnel() && $this->input('ssl_mode') === SslMode::VerifyFull->value) {
+            $validator->errors()->add('ssl_mode', DatabaseType::TUNNEL_VERIFY_FULL_MESSAGE);
+        }
+
+        $stored = static fn (string $field): bool => $existing?->hasSshSecret($field) ?? false;
+        $has = static fn (string $field): bool => array_key_exists($field, $changes) ? $changes[$field] !== null : $stored($field);
+        $auth = $changes['ssh_auth'] ?? $existing?->ssh_auth;
+
+        if ($auth === 'password' && ! $has('ssh_password')) {
+            $validator->errors()->add('ssh.password', 'Enter the SSH password.');
+        } elseif ($auth === 'key' && ! $has('ssh_private_key') && ! $validator->errors()->has('ssh.private_key')) {
+            $validator->errors()->add('ssh.private_key', 'Upload the SSH private key.');
+        }
+    }
+
+    /**
+     * The SSH settings this request changes, as model attributes: plain fields as sent,
+     * secrets only when sent (a string replaces, null removes). Fields not sent are not
+     * in the array.
+     *
+     * @return array<string, bool|int|string|null>
+     */
+    public function sshChanges(): array
+    {
+        if (! is_array($this->input('ssh'))) {
+            return [];
+        }
+
+        $changes = [];
+        $fields = ['enabled' => 'ssh_enabled', 'host' => 'ssh_host', 'port' => 'ssh_port', 'username' => 'ssh_username', 'auth' => 'ssh_auth'];
+
+        foreach ($fields as $key => $column) {
+            if ($this->exists('ssh.'.$key)) {
+                $value = $this->input('ssh.'.$key);
+                $changes[$column] = match ($key) {
+                    'enabled' => $this->boolean('ssh.enabled'),
+                    'port' => is_numeric($value) ? (int) $value : 22,
+                    default => is_string($value) && trim($value) !== '' ? trim($value) : null,
+                };
+            }
+        }
+
+        foreach (['password' => 'ssh_password', 'private_key' => 'ssh_private_key', 'passphrase' => 'ssh_passphrase'] as $key => $column) {
+            if ($this->exists('ssh.'.$key)) {
+                $value = $this->input('ssh.'.$key);
+                $changes[$column] = match (true) {
+                    ! is_string($value) || $value === '' => null,
+                    // A key file ends with a line break (ssh refuses one without it).
+                    $key === 'private_key' => trim($value)."\n",
+                    default => $value,
+                };
+            }
+        }
+
+        return $changes;
+    }
+
+    /**
+     * The host key fingerprint the user confirmed in the dialog, if any.
+     */
+    public function trustedFingerprint(): ?string
+    {
+        $value = $this->input('ssh.trusted_fingerprint');
+
+        return is_string($value) && preg_match(self::FINGERPRINT_PATTERN, $value) === 1 ? $value : null;
     }
 
     /**

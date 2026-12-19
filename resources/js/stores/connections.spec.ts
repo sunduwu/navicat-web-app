@@ -44,6 +44,7 @@ function profile(overrides: Partial<ConnectionProfile> = {}): ConnectionProfile 
         queryTimeout: 30,
         hasPassword: false,
         ssl: { ca: null, cert: null, hasKey: false },
+        ssh: { enabled: false, host: null, port: 22, username: null, auth: null, hasPassword: false, hasKey: false, hasPassphrase: false, hostKey: null },
         state: { status: 'disconnected', connectedAt: null, lastActivityAt: null, serverVersion: null, encrypted: false },
         lastError: null,
         serverVersion: null,

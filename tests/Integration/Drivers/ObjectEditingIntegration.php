@@ -28,6 +28,12 @@ trait ObjectEditingIntegration
      */
     abstract protected function objectFixtures(): array;
 
+    /** Whether an object save runs in one transaction (CockroachDB: yes, table DDL: no). */
+    protected function objectDdlIsTransactional(): bool
+    {
+        return $this->transactionalDdl();
+    }
+
     protected function objectEditor(): ObjectEditorInterface
     {
         $this->assertTrue($this->driver->capabilities()->supports(DriverFeature::ObjectEditing));
@@ -110,8 +116,8 @@ trait ObjectEditingIntegration
 
     public function test_wrong_kind_is_rolled_back(): void
     {
-        if (! $this->transactionalDdl()) {
-            $this->markTestSkipped('DDL is not transactional on this engine.');
+        if (! $this->objectDdlIsTransactional()) {
+            $this->markTestSkipped('Object DDL is not transactional on this engine.');
         }
 
         $view = $this->objectRef(DatabaseObjectType::View, 'dbs_big_customers');

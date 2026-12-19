@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { CircleCheck, CircleX, LoaderCircle, PlugZap, X } from 'lucide-vue-next';
+import { CircleCheck, CircleX, LoaderCircle, PlugZap, ShieldAlert, X } from 'lucide-vue-next';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
+import ConnectionSshSection from '@/components/dialogs/ConnectionSshSection.vue';
 import { connectionsApi } from '@/services/connections';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
-import type { ConnectionProfile, ConnectionSettingsPayload, ConnectionTestResult, DatabaseEngine, SslModeValue } from '@/types';
+import type { ConnectionProfile, ConnectionSettingsPayload, ConnectionTestResult, DatabaseEngine, SshSettingsPayload, SslModeValue } from '@/types';
+import { blankSsh, type SshFormState } from '@/utils/sshForm';
 
 const props = defineProps<{
     engines: DatabaseEngine[];
@@ -95,6 +97,67 @@ const tlsFiles = computed(() => !fileBased.value && (engine.value?.sslFiles ?? f
 const showTlsFiles = computed(() => tlsFiles.value && form.sslMode !== 'disable');
 const sslHelp = computed(() => (fileBased.value ? '' : MODE_HELP[form.sslMode]));
 
+const ssh = reactive<SshFormState>(blankSsh());
+const sshOffered = computed(() => !fileBased.value && (engine.value?.ssh ?? false));
+/** The SSH server showed a key that is not trusted yet: the user compares and trusts it. */
+const unverifiedKey = computed(() => (testResult.value?.errorCode === 'ssh_host_key_unverified' ? (testResult.value.hostKey ?? null) : null));
+
+function sshPayload(): SshSettingsPayload {
+    if (!ssh.enabled) {
+        return { enabled: false };
+    }
+
+    const settings: SshSettingsPayload = {
+        enabled: true,
+        host: ssh.host.trim(),
+        port: toInt(ssh.port),
+        username: ssh.username.trim(),
+        auth: ssh.auth,
+    };
+    const secrets = ssh.auth === 'password' ? ({ password: ssh.password } as const) : ({ private_key: ssh.privateKey, passphrase: ssh.passphrase } as const);
+
+    for (const [field, change] of Object.entries(secrets)) {
+        if (change.action !== 'keep') {
+            settings[field as 'password' | 'private_key' | 'passphrase'] = change.action === 'replace' ? change.text : null;
+        }
+    }
+
+    if (ssh.trustedFingerprint !== null) {
+        settings.trusted_fingerprint = ssh.trustedFingerprint;
+    }
+
+    return settings;
+}
+
+async function trustHostKey(): Promise<void> {
+    if (unverifiedKey.value) {
+        ssh.trustedFingerprint = unverifiedKey.value.fingerprint;
+        await test();
+    }
+}
+
+async function forgetHostKey(): Promise<void> {
+    const id = editing.value?.id;
+
+    if (id === undefined) {
+        return;
+    }
+
+    try {
+        await store.forgetHostKey(id);
+        ssh.trustedFingerprint = null;
+    } catch (error) {
+        applyError(error);
+    }
+}
+
+watch(
+    () => [ssh.host, ssh.port],
+    () => {
+        ssh.trustedFingerprint = null;
+    },
+);
+
 function blankTls(): Record<TlsField, TlsChange> {
     return {
         ca: { action: 'keep', text: '', name: '' },
@@ -167,6 +230,7 @@ function blankForm(): FormState {
 function fill(profile: ConnectionProfile | null): void {
     Object.assign(form, blankForm());
     Object.assign(tls, blankTls());
+    Object.assign(ssh, blankSsh(profile?.ssh ?? null));
     tlsErrors.value = {};
     errors.value = {};
     generalError.value = null;
@@ -204,6 +268,7 @@ watch(
             // Do not keep a typed password or a chosen key in memory after closing.
             form.password = '';
             Object.assign(tls, blankTls());
+            Object.assign(ssh, blankSsh());
         }
     },
     { immediate: true },
@@ -244,6 +309,10 @@ function payload(forTest: boolean): ConnectionSettingsPayload {
                 settings[`ssl_${field}`] = change.action === 'replace' ? change.text : null;
             }
         }
+    }
+
+    if (sshOffered.value) {
+        settings.ssh = sshPayload();
     }
 
     settings.connect_timeout = toInt(form.connectTimeout);
@@ -466,7 +535,6 @@ const inputClass =
                         <p v-if="!fileBased && !tlsFiles && form.sslMode !== 'disable'" class="mt-1 text-[11.5px] text-fg-subtle">
                             This engine checks certificates against the trust store of the web server; it takes no uploaded CA file.
                         </p>
-                        <p class="mt-1 text-[11.5px] text-fg-subtle">SSH tunnels arrive in Phase 8B.</p>
                     </div>
 
                     <template v-if="showTlsFiles">
@@ -511,6 +579,15 @@ const inputClass =
                     </template>
                 </section>
 
+                <ConnectionSshSection
+                    v-if="sshOffered"
+                    :state="ssh"
+                    :stored="editing?.ssh ?? null"
+                    :errors="errors"
+                    :input-class="inputClass"
+                    @forget="forgetHostKey"
+                />
+
                 <section class="grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-2 border-t border-line pt-4">
                     <label for="cd-ct" class="text-fg-muted">Connect timeout</label>
                     <div class="flex items-center gap-2">
@@ -544,6 +621,31 @@ const inputClass =
                             </template>
                             <template v-else>{{ testResult.message }}</template>
                         </p>
+                    </div>
+                </div>
+
+                <div
+                    v-if="unverifiedKey"
+                    role="status"
+                    class="flex items-start gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2"
+                    data-testid="ssh-host-key-unverified"
+                >
+                    <ShieldAlert class="mt-0.5 size-4 shrink-0 text-warning" />
+                    <div class="min-w-0">
+                        <p class="font-medium">Verify the SSH server's host key</p>
+                        <p class="text-fg-muted">
+                            The server showed this {{ unverifiedKey.algorithm }} key. Compare its fingerprint with the one the server's administrator gives you
+                            (<code>ssh-keygen -lf</code> on the server's public host key) before you trust it.
+                        </p>
+                        <p class="mt-1 break-all font-mono text-[11.5px]">{{ unverifiedKey.fingerprint }}</p>
+                        <button
+                            type="button"
+                            class="mt-2 h-7 rounded border border-line bg-surface px-3 hover:bg-hover disabled:opacity-50"
+                            :disabled="testing"
+                            @click="trustHostKey"
+                        >
+                            Trust this key
+                        </button>
                     </div>
                 </div>
 

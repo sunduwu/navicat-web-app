@@ -107,7 +107,8 @@ return Application::configure(basePath: dirname(__DIR__))
         // The same goes for an export's filter, row keys and options (a tab as delimiter),
         // and for an import's options and mappings (a field named " id").
         $isTableData = static fn (Request $request): bool => $request->is('api/connections/*/data/*', 'api/connections/*/exports', 'api/connections/*/imports', 'api/imports/*');
-        $middleware->trimStrings(except: ['sql', $isTableData]);
+        // SSH secrets are used exactly as typed (the database password is a default exception).
+        $middleware->trimStrings(except: ['sql', 'ssh.password', 'ssh.passphrase', $isTableData]);
         $middleware->convertEmptyStringsToNull(except: [$isTableData]);
 
         $middleware->redirectGuestsTo(fn (): string => route('login'));

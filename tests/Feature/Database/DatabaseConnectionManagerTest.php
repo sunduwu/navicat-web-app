@@ -18,7 +18,7 @@ use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\ConnectionNotAllowedException;
 use App\Exceptions\Database\DriverNotRegisteredException;
 use App\Exceptions\Database\DriverUnavailableException;
-use App\Exceptions\Database\UnsupportedFeatureException;
+use App\Exceptions\Database\SshTunnelException;
 use App\Services\Database\ConnectionPolicy;
 use App\Services\Database\DatabaseConnectionManager;
 use App\Services\Database\DriverRegistry;
@@ -206,7 +206,8 @@ class DatabaseConnectionManagerTest extends TestCase
             $this->assertSame('driver_unavailable', $exception->errorCode());
         }
 
-        $this->expectException(UnsupportedFeatureException::class);
+        // No tunnel factory in this manager: SSH is unavailable, and said so.
+        $this->expectException(SshTunnelException::class);
         $this->manager()->connection(new ConnectionConfig('x', DatabaseType::MySQL, host: 'db.example.com', ssh: new SshTunnelConfig('b', 22, 'u')));
     }
 

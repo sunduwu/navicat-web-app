@@ -22,6 +22,9 @@ export const connectionsApi = {
         await request(() => http.delete(routes.api.connection(id)));
     },
 
+    /** Forget the pinned SSH host key: nothing connects until a key is trusted again. */
+    forgetHostKey: (id: number) => unwrap<ConnectionProfile>(() => http.delete(`${routes.api.connection(id)}/ssh-host-key`)),
+
     duplicate: (id: number) => unwrap<ConnectionProfile>(() => http.post(`${routes.api.connection(id)}/duplicate`)),
 
     test: (id: number) => unwrap<ConnectionTestResult>(() => http.post(`${routes.api.connection(id)}/test`)),

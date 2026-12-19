@@ -26,5 +26,7 @@ final readonly class ColumnInfo
         public ?string $collation = null,
         public ?string $comment = null,
         public ?string $generationExpression = null,
+        /** Left out of SELECT * by the engine (CockroachDB's rowid): not shown by default. */
+        public bool $hidden = false,
     ) {}
 }

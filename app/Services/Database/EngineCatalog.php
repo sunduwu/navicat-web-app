@@ -19,6 +19,7 @@ final class EngineCatalog
     public function __construct(
         private readonly DatabaseDriverFactory $registry,
         private readonly ExtensionInspector $extensions,
+        private readonly bool $sshAvailable = false,
     ) {}
 
     /**
@@ -36,7 +37,8 @@ final class EngineCatalog
      *     plannedPhase: int,
      *     sslModes: list<string>,
      *     sslFiles: bool,
-     *     queryExport: bool
+     *     queryExport: bool,
+     *     ssh: bool
      * }>
      */
     public function all(): array
@@ -59,7 +61,8 @@ final class EngineCatalog
      *     plannedPhase: int,
      *     sslModes: list<string>,
      *     sslFiles: bool,
-     *     queryExport: bool
+     *     queryExport: bool,
+     *     ssh: bool
      * }
      */
     public function describe(DatabaseType $type): array
@@ -85,6 +88,8 @@ final class EngineCatalog
             'sslModes' => array_map(static fn (SslMode $mode): string => $mode->value, $type->sslModes()),
             'sslFiles' => $type->acceptsTlsFiles(),
             'queryExport' => $type->runsReadOnlyQueries(),
+            // SSH tunnels: switched on for the deployment, the client found, a network engine.
+            'ssh' => $this->sshAvailable && ! $type->isFileBased(),
         ];
     }
 }

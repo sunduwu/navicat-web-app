@@ -128,11 +128,18 @@ class PostgreSqlDriver extends AbstractPdoDriver
 
             if ($options->readOnly) {
                 $pdo->exec('SET TRANSACTION READ ONLY');
+                $this->afterReadOnlyBegin($pdo);
             }
 
             $pdo->exec('SET LOCAL statement_timeout = '.($options->timeoutSeconds * 1000));
             $pdo->exec('SAVEPOINT dbstudio_probe');
             $result = $this->runAsCursor($sql, $bindings, $options, $started);
+
+            if ($result === null && ! $options->readOnly && $this->runsNonQueriesOutsideTransaction()) {
+                $pdo->rollBack();
+
+                return $this->executeOutsideTransaction($sql, $bindings, $options, $started);
+            }
 
             if ($result === null) {
                 $pdo->exec('ROLLBACK TO SAVEPOINT dbstudio_probe');
@@ -181,9 +188,11 @@ class PostgreSqlDriver extends AbstractPdoDriver
              ORDER BY nspname",
         );
 
+        $system = $this->systemSchemas();
+
         return array_map(static fn (array $row): SchemaInfo => new SchemaInfo(
             name: (string) $row['name'],
-            isSystem: in_array($row['name'], self::SYSTEM_SCHEMAS, true),
+            isSystem: in_array($row['name'], $system, true),
             owner: is_string($row['owner']) ? $row['owner'] : null,
         ), $rows);
     }
@@ -453,15 +462,18 @@ class PostgreSqlDriver extends AbstractPdoDriver
 
     protected function createPdo(ConnectionConfig $config): PDO
     {
+        // Through a tunnel: connect to its local end (hostaddr), and keep the database's
+        // own name as host, which is what verify_full checks the certificate against.
         $parts = [
-            'host' => (string) $config->connectHost(),
-            'port' => (string) ($config->effectivePort() ?? 5432),
+            'host' => (string) ($config->tunnel !== null ? $config->host : $config->connectHost()),
+            ...($config->tunnel !== null ? ['hostaddr' => $config->tunnel->address] : []),
+            'port' => (string) ($config->connectPort() ?? 5432),
             'dbname' => $config->database !== null && $config->database !== '' ? $config->database : 'postgres',
             'connect_timeout' => (string) $config->connectTimeoutSeconds,
             'application_name' => 'dbstudio',
         ];
 
-        $this->ensureReachable($parts['host'], (int) $parts['port'], $config->connectTimeoutSeconds);
+        $this->ensureReachable($parts['hostaddr'] ?? $parts['host'], (int) $parts['port'], $config->connectTimeoutSeconds);
 
         // libpq reads certificates from files only: they exist while the connection opens.
         return TlsFiles::with($config->ssl, function (array $files) use ($parts, $config): PDO {
@@ -481,10 +493,50 @@ class PostgreSqlDriver extends AbstractPdoDriver
     {
         $row = $this->firstRow("SELECT current_database(), current_schema(), current_setting('server_version_num')::int, version()");
 
+        $this->checkServer(is_array($row) && is_string($row[3]) ? $row[3] : '');
         $this->currentDatabase = is_array($row) ? (string) $row[0] : '';
         $this->currentSchema = is_array($row) && is_string($row[1]) ? $row[1] : 'public';
         $this->versionNum = is_array($row) ? (int) $row[2] : 0;
         $this->serverVersion = is_array($row) && is_string($row[3]) ? $row[3] : null;
+    }
+
+    /**
+     * Refuse a server this driver must not treat as its own. CockroachDB speaks the
+     * PostgreSQL protocol but differs in transactions, DDL and catalogues.
+     *
+     * @param  string  $version  What version() returned.
+     */
+    protected function checkServer(string $version): void
+    {
+        if (str_contains($version, 'CockroachDB')) {
+            throw new ConnectionFailedException('This server is CockroachDB. Edit the connection and choose CockroachDB as its type.');
+        }
+    }
+
+    /**
+     * Schemas that belong to the server, not to the user.
+     *
+     * @return list<string>
+     */
+    protected function systemSchemas(): array
+    {
+        return self::SYSTEM_SCHEMAS;
+    }
+
+    /**
+     * Session setup inside a read-only transaction, before the statement runs.
+     *
+     * @throws PDOException
+     */
+    protected function afterReadOnlyBegin(PDO $pdo): void {}
+
+    /**
+     * Whether a read-write statement that is not a query (DDL, DML) runs in an implicit
+     * transaction instead of the wrapping one. PostgreSQL keeps it in the wrapper.
+     */
+    protected function runsNonQueriesOutsideTransaction(): bool
+    {
+        return false;
     }
 
     protected function classifyConnectError(PDOException $exception): DatabaseConnectionException
@@ -564,6 +616,13 @@ class PostgreSqlDriver extends AbstractPdoDriver
             $this->bind($declare, $bindings);
             $declare->execute();
         } catch (PDOException $exception) {
+            // A serialization failure is about the transaction, not the statement: the
+            // normal path would only meet an aborted transaction (CockroachDB cannot roll
+            // back to the savepoint after it).
+            if (($exception->errorInfo[0] ?? null) === '40001') {
+                throw $exception;
+            }
+
             // 42601 syntax error / 0A000 feature not supported: not a cursor-able query.
             // Any other error (e.g. unknown table) is reported by the normal path, which
             // re-raises it with accurate details.
@@ -727,7 +786,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
     /**
      * @return array{0: string, 1: string} Schema and table name.
      */
-    private function resolve(TableReference $table): array
+    protected function resolve(TableReference $table): array
     {
         if ($table->database !== null) {
             $this->assertCurrentDatabase($table->database);

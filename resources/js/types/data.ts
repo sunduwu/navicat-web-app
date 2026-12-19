@@ -20,6 +20,8 @@ export interface DataColumn {
     binary: boolean;
     /** Why the engine does not let the grid write it (e.g. "identity"), or null. */
     readOnly: string | null;
+    /** Hidden by the engine (CockroachDB's rowid): kept for row keys, hidden in the grid. */
+    hidden?: boolean;
 }
 
 export type SortDirection = 'asc' | 'desc';

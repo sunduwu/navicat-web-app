@@ -37,6 +37,16 @@ use Illuminate\Support\Carbon;
  * @property string|null $ssl_cert PEM, encrypted at rest
  * @property string|null $ssl_key PEM, encrypted at rest
  * @property array{ca?: array<string, string>|null, cert?: array<string, string>|null}|null $ssl_meta
+ * @property bool $ssh_enabled
+ * @property string|null $ssh_host
+ * @property int $ssh_port
+ * @property string|null $ssh_username
+ * @property string|null $ssh_auth "password" or "key"
+ * @property string|null $ssh_password encrypted at rest
+ * @property string|null $ssh_private_key encrypted at rest
+ * @property string|null $ssh_passphrase encrypted at rest
+ * @property string|null $ssh_host_key pinned public key line ("ssh-ed25519 AAAA…")
+ * @property string|null $ssh_host_key_fingerprint SHA256:… of the pinned key
  * @property int $connect_timeout
  * @property int $query_timeout
  * @property string|null $last_error_code
@@ -79,6 +89,9 @@ class ConnectionProfile extends Model
         'ssl_ca',
         'ssl_cert',
         'ssl_key',
+        'ssh_password',
+        'ssh_private_key',
+        'ssh_passphrase',
     ];
 
     /**
@@ -86,6 +99,8 @@ class ConnectionProfile extends Model
      */
     protected $attributes = [
         'ssl_mode' => 'prefer',
+        'ssh_enabled' => false,
+        'ssh_port' => 22,
         'connect_timeout' => 10,
         'query_timeout' => 30,
     ];
@@ -104,6 +119,11 @@ class ConnectionProfile extends Model
             'ssl_cert' => EncryptedCredential::class,
             'ssl_key' => EncryptedCredential::class,
             'ssl_meta' => 'array',
+            'ssh_enabled' => 'boolean',
+            'ssh_port' => 'integer',
+            'ssh_password' => EncryptedCredential::class,
+            'ssh_private_key' => EncryptedCredential::class,
+            'ssh_passphrase' => EncryptedCredential::class,
             'connect_timeout' => 'integer',
             'query_timeout' => 'integer',
             'last_connected_at' => 'datetime',
@@ -134,6 +154,16 @@ class ConnectionProfile extends Model
     public function hasSslKey(): bool
     {
         $raw = $this->getAttributes()['ssl_key'] ?? null;
+
+        return is_string($raw) && $raw !== '';
+    }
+
+    /**
+     * Whether an encrypted SSH secret is stored, without decrypting it.
+     */
+    public function hasSshSecret(string $field): bool
+    {
+        $raw = $this->getAttributes()[$field] ?? null;
 
         return is_string($raw) && $raw !== '';
     }

@@ -29,7 +29,7 @@ use Closure;
  * - New unique keys are UNIQUE constraints; existing ones are dropped as what they are
  *   (constraint or index). A key that a foreign key depends on is never dropped.
  */
-final class PostgreSqlSchemaGenerator extends SchemaGenerator
+class PostgreSqlSchemaGenerator extends SchemaGenerator
 {
     private const TYPE_PATTERN = '/^[A-Za-z][A-Za-z0-9_ ]*(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?(?:\s+with(?:out)?\s+time\s+zone)?(?:\[\])*$/i';
 
@@ -94,11 +94,11 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
         $this->assertOptions($desired);
 
         if ($changes->create) {
-            return new SchemaChangePlan($this->createTable($desired), [], true);
+            return new SchemaChangePlan($this->createTable($desired), [], $this->atomic());
         }
 
         if ($changes->isEmpty()) {
-            return new SchemaChangePlan([], [], true);
+            return new SchemaChangePlan([], [], $this->atomic());
         }
 
         if ($changes->orderChanged) {
@@ -109,8 +109,67 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
 
         $warnings = $this->warnings($changes);
         $statements = $this->alterStatements($changes, $warnings);
+        $this->assertStatements($changes, $statements);
 
-        return new SchemaChangePlan($statements, $warnings, true);
+        return new SchemaChangePlan($statements, $warnings, $this->atomic());
+    }
+
+    /** Whether a plan applies entirely or not at all (DDL in one transaction). */
+    protected function atomic(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Refuse a plan the engine cannot run as generated. PostgreSQL runs any.
+     *
+     * @param  list<string>  $statements
+     *
+     * @throws SchemaChangeRejectedException
+     */
+    protected function assertStatements(TableChanges $changes, array $statements): void {}
+
+    /**
+     * Statements that remove the old primary key, before columns change.
+     *
+     * @return list<string>
+     *
+     * @throws SchemaChangeRejectedException
+     */
+    protected function dropPrimaryKeyStatements(TableChanges $changes, string $table): array
+    {
+        if ($changes->primaryKey === null || $changes->primaryKey['from'] === []) {
+            return [];
+        }
+
+        $current = $changes->current ?? throw new SchemaChangeRejectedException('Nothing to alter.', 'invalid_definition');
+
+        return [sprintf('ALTER TABLE %s DROP CONSTRAINT %s', $table, ($this->quote)($current->primaryKeyName ?? $current->table->name.'_pkey'))];
+    }
+
+    /**
+     * Statements that add the new primary key, after columns change.
+     *
+     * @param  list<SchemaWarning>  $warnings
+     * @return list<string>
+     */
+    protected function addPrimaryKeyStatements(TableChanges $changes, string $table, array &$warnings): array
+    {
+        if ($changes->primaryKey === null || $changes->primaryKey['to'] === []) {
+            return [];
+        }
+
+        return [sprintf('ALTER TABLE %s ADD %s', $table, $this->primaryKeySql($changes->desired))];
+    }
+
+    /**
+     * Refuse an identity change the engine cannot make on an existing column.
+     *
+     * @throws SchemaChangeRejectedException
+     */
+    protected function assertIdentityChange(ColumnDefinition $from, ColumnDefinition $to): void
+    {
+        $this->assertIdentitySupported();
     }
 
     /**
@@ -121,15 +180,15 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
         $qualified = $this->qualified($table->schema, $table->name);
 
         return match ($action) {
-            TableAction::Rename => new SchemaChangePlan([sprintf('ALTER TABLE %s RENAME TO %s', $qualified, ($this->quote)($this->newTableName((string) $newName, $table->name)))], [], true),
+            TableAction::Rename => new SchemaChangePlan([sprintf('ALTER TABLE %s RENAME TO %s', $qualified, ($this->quote)($this->newTableName((string) $newName, $table->name)))], [], $this->atomic()),
             TableAction::Truncate => new SchemaChangePlan(
                 [sprintf('TRUNCATE TABLE %s%s', $qualified, $cascade ? ' CASCADE' : '')],
                 $cascade
                     ? [new SchemaWarning('truncate', 'Every row of the table, and of every table that references it, will be deleted.', true)]
                     : [new SchemaWarning('truncate', 'Every row of the table will be deleted.', true)],
-                true,
+                $this->atomic(),
             ),
-            TableAction::Drop => new SchemaChangePlan([sprintf('DROP TABLE %s', $qualified)], [new SchemaWarning('drop_table', 'The table and all its data will be dropped.', true)], true),
+            TableAction::Drop => new SchemaChangePlan([sprintf('DROP TABLE %s', $qualified)], [new SchemaWarning('drop_table', 'The table and all its data will be dropped.', true)], $this->atomic()),
         };
     }
 
@@ -165,7 +224,6 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
     private function alterStatements(TableChanges $changes, array &$warnings): array
     {
         $current = $changes->current ?? throw new SchemaChangeRejectedException('Nothing to alter.', 'invalid_definition');
-        $desired = $changes->desired;
         $schema = $current->table->schema;
         $table = $this->qualified($schema, $current->table->name);
         $alter = static fn (string $clause): string => sprintf('ALTER TABLE %s %s', $table, $clause);
@@ -181,9 +239,7 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
                 : 'DROP INDEX '.$this->qualified($schema, $index->name);
         }
 
-        if ($changes->primaryKey !== null && $changes->primaryKey['from'] !== []) {
-            $statements[] = $alter('DROP CONSTRAINT '.($this->quote)($current->primaryKeyName ?? $current->table->name.'_pkey'));
-        }
+        array_push($statements, ...$this->dropPrimaryKeyStatements($changes, $table));
 
         foreach ($changes->droppedColumns as $column) {
             $statements[] = $alter('DROP COLUMN '.($this->quote)($column->name));
@@ -205,9 +261,7 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
             }
         }
 
-        if ($changes->primaryKey !== null && $changes->primaryKey['to'] !== []) {
-            $statements[] = $alter('ADD '.$this->primaryKeySql($desired));
-        }
+        array_push($statements, ...$this->addPrimaryKeyStatements($changes, $table, $warnings));
 
         foreach ($changes->addedIndexes as $index) {
             $statements[] = $this->addIndexSql($table, $index);
@@ -278,7 +332,7 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
         }
 
         if ($from->autoIncrement !== $to->autoIncrement && ! $isSerial) {
-            $this->assertIdentitySupported();
+            $this->assertIdentityChange($from, $to);
             $statements[] = $alter($to->autoIncrement ? 'ADD GENERATED BY DEFAULT AS IDENTITY' : 'DROP IDENTITY IF EXISTS');
         }
 
@@ -311,7 +365,7 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
         return $column->collation === null || $column->collation === '' ? '' : ' COLLATE '.($this->quote)($column->collation);
     }
 
-    private function primaryKeySql(TableDefinition $desired): string
+    protected function primaryKeySql(TableDefinition $desired): string
     {
         $name = $desired->primaryKeyName === null || $desired->primaryKeyName === '' ? '' : 'CONSTRAINT '.($this->quote)($desired->primaryKeyName).' ';
 
@@ -490,7 +544,7 @@ final class PostgreSqlSchemaGenerator extends SchemaGenerator
         return $comment === null || $comment === '' ? 'NULL' : ($this->literal)($comment);
     }
 
-    private function qualified(?string $schema, string $name): string
+    protected function qualified(?string $schema, string $name): string
     {
         return ($schema === null || $schema === '' ? '' : ($this->quote)($schema).'.').($this->quote)($name);
     }

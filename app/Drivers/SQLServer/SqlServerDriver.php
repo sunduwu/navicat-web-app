@@ -29,6 +29,7 @@ use App\Enums\DriverFeature;
 use App\Enums\SslMode;
 use App\Exceptions\Database\AuthenticationFailedException;
 use App\Exceptions\Database\ConnectionFailedException;
+use App\Exceptions\Database\ConnectionNotAllowedException;
 use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\NotConnectedException;
@@ -591,10 +592,14 @@ class SqlServerDriver extends AbstractPdoDriver
         // A stored "prefer" (the old default) connects as "require": every SQL Server has a certificate.
         $this->tlsMode = $mode === SslMode::Prefer ? SslMode::Require : $mode;
 
-        $this->ensureReachable((string) $config->connectHost(), $config->effectivePort() ?? 1433, $config->connectTimeoutSeconds);
+        if ($config->tunnel !== null && $this->tlsMode === SslMode::VerifyFull) {
+            throw new ConnectionNotAllowedException(DatabaseType::TUNNEL_VERIFY_FULL_MESSAGE);
+        }
+
+        $this->ensureReachable((string) $config->connectHost(), $config->connectPort() ?? 1433, $config->connectTimeoutSeconds);
 
         $parts = [
-            'Server' => 'tcp:'.$this->dsnValue((string) $config->connectHost()).','.($config->effectivePort() ?? 1433),
+            'Server' => 'tcp:'.$this->dsnValue((string) $config->connectHost()).','.($config->connectPort() ?? 1433),
             'LoginTimeout' => (string) $config->connectTimeoutSeconds,
             'APP' => '{DB Studio}',
             // Without MARS a transaction begun in one batch stays open for the next.

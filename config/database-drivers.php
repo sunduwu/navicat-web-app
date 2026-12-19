@@ -17,6 +17,7 @@ declare(strict_types=1);
 |
 */
 
+use App\Drivers\CockroachDB\CockroachDbDriver;
 use App\Drivers\MariaDB\MariaDbDriver;
 use App\Drivers\MySQL\MySqlDriver;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
@@ -30,6 +31,7 @@ return [
         DatabaseType::MySQL->value => MySqlDriver::class,
         DatabaseType::MariaDB->value => MariaDbDriver::class,
         DatabaseType::PostgreSQL->value => PostgreSqlDriver::class,
+        DatabaseType::CockroachDB->value => CockroachDbDriver::class,
         DatabaseType::SQLite->value => SqliteDriver::class,
         DatabaseType::SQLServer->value => SqlServerDriver::class,
     ],

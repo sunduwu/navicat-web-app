@@ -23,6 +23,8 @@ final readonly class DataColumn
         public ?string $collation = null,
         /** Why the engine does not let the viewer write it (RecordEditorInterface::columnReadOnlyReason()). */
         public ?string $readOnly = null,
+        /** Hidden by the engine (CockroachDB's rowid): read for row keys, not shown by default. */
+        public bool $hidden = false,
     ) {}
 
     public function writable(): bool

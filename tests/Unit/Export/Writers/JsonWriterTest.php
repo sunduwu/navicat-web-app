@@ -28,6 +28,11 @@ final class JsonWriterTest extends WriterTestCase
         $this->assertSame("{\"a\":1}\n{\"a\":\"0x00\"}\n", $this->write(new JsonWriter(lines: true), ['a'], [[1], [new RawBytes("\0")]]));
     }
 
+    public function test_integers_beyond_two_to_the_53_are_written_as_text(): void
+    {
+        $this->assertSame("{\"a\":9007199254740991,\"b\":\"9007199254740993\",\"c\":\"-1237205476141072385\"}\n", $this->write(new JsonWriter(lines: true), ['a', 'b', 'c'], [[9007199254740991, 9007199254740993, -1237205476141072385]]));
+    }
+
     public function test_numeric_names_and_special_floats(): void
     {
         $this->assertSame("{\"0\":\"INF\",\"1\":2.0}\n", $this->write(new JsonWriter(lines: true), ['0', '1'], [[INF, 2.0]]));

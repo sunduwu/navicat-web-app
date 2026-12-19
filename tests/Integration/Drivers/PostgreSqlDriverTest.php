@@ -17,9 +17,11 @@ use App\Data\Database\Schema\TableDefinition;
 use App\Data\Export\SqlExportOptions;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Enums\DatabaseObjectType;
+use App\Enums\DatabaseType;
 use App\Enums\ObjectAction;
 use App\Enums\SqlExportContent;
 use App\Enums\SslMode;
+use App\Exceptions\Database\ConnectionFailedException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Exceptions\Database\SchemaChangeRejectedException;
@@ -62,6 +64,35 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
             $this->assertSame('/CN=dbstudio', $result->rows[0][0] ?? null);
         } finally {
             $driver->disconnect();
+        }
+    }
+
+    public function test_a_cockroachdb_server_is_refused_as_postgresql(): void
+    {
+        $host = $this->env('DB_IT_COCKROACH_HOST');
+
+        if ($host === null || $host === '') {
+            $this->markTestSkipped('DB_IT_COCKROACH_* are not set in .env.testing.');
+        }
+
+        $driver = new PostgreSqlDriver;
+
+        try {
+            $driver->connect(new ConnectionConfig(
+                id: 'profile:crdb-as-pg',
+                type: DatabaseType::PostgreSQL,
+                host: $host,
+                port: (int) $this->env('DB_IT_COCKROACH_PORT'),
+                username: (string) $this->env('DB_IT_COCKROACH_USERNAME'),
+                password: (string) $this->env('DB_IT_COCKROACH_PASSWORD'),
+                database: 'defaultdb',
+                connectTimeoutSeconds: 5,
+                queryTimeoutSeconds: 10,
+            ));
+            $this->fail('A CockroachDB server was accepted as PostgreSQL.');
+        } catch (ConnectionFailedException $exception) {
+            $this->assertSame('This server is CockroachDB. Edit the connection and choose CockroachDB as its type.', $exception->getMessage());
+            $this->assertFalse($driver->isConnected());
         }
     }
 
@@ -189,6 +220,19 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
         $orders = $this->driver->getColumns($this->table('dbs_orders'));
 
         $this->assertTrue($orders[0]->autoIncrement, 'serial');
+    }
+
+    public function test_bigints_beyond_two_to_the_53_stay_exact(): void
+    {
+        $result = $this->driver->executeQuery('SELECT 9007199254740993::int8 AS big, 9007199254740991::int8 AS safe');
+
+        $this->assertSame(['9007199254740993', 9007199254740991], $result->rows[0]);
+
+        $this->driver->executeQuery('CREATE TABLE dbs_big (id int8 PRIMARY KEY)');
+        $this->driver->executeQuery('INSERT INTO dbs_big VALUES (9007199254740993)');
+        $page = $this->driver->getTableData($this->table('dbs_big'), new TableDataRequest);
+
+        $this->assertSame([['9007199254740993']], $page->rows);
     }
 
     public function test_multiple_statements_in_one_call_are_rejected(): void

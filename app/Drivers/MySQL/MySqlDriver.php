@@ -23,6 +23,7 @@ use App\Enums\DriverFeature;
 use App\Enums\SslMode;
 use App\Exceptions\Database\AuthenticationFailedException;
 use App\Exceptions\Database\ConnectionFailedException;
+use App\Exceptions\Database\ConnectionNotAllowedException;
 use App\Exceptions\Database\ConnectionTimeoutException;
 use App\Exceptions\Database\DatabaseConnectionException;
 use App\Exceptions\Database\QueryExecutionException;
@@ -371,7 +372,11 @@ class MySqlDriver extends AbstractPdoDriver
 
     protected function createPdo(ConnectionConfig $config): PDO
     {
-        $dsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $config->connectHost(), $config->effectivePort() ?? 3306);
+        if ($config->tunnel !== null && $config->ssl?->mode === SslMode::VerifyFull) {
+            throw new ConnectionNotAllowedException(DatabaseType::TUNNEL_VERIFY_FULL_MESSAGE);
+        }
+
+        $dsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $config->connectHost(), $config->connectPort() ?? 3306);
 
         if ($config->database !== null && $config->database !== '') {
             $dsn .= ';dbname='.$this->dsnValue($config->database);

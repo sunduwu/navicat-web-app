@@ -6,6 +6,7 @@ namespace App\Services\Export\Writers;
 
 use App\Data\Database\Export\ExportColumn;
 use App\Data\Database\Export\RawBytes;
+use App\Drivers\Pdo\PdoValueConverter;
 
 /**
  * An array of objects, or one object per line. Numbers the server sent as text
@@ -43,6 +44,8 @@ final class JsonWriter extends TextRowWriter
             $members[] = $this->keys[$index].json_encode(match (true) {
                 $cell instanceof RawBytes => ValueText::hex($cell),
                 is_float($cell) && ! is_finite($cell) => ValueText::of($cell),
+                // Readers parse JSON numbers as doubles: keep large integers exact as text.
+                is_int($cell) => PdoValueConverter::safeInteger($cell),
                 default => $cell,
             }, self::FLAGS);
         }

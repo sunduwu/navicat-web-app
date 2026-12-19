@@ -56,4 +56,15 @@ class EngineCatalogTest extends TestCase
         $this->assertTrue($sqlite['fileBased']);
         $this->assertNotContains('Procedures', array_column($sqlite['objectTypes'], 'label'));
     }
+
+    public function test_ssh_is_offered_for_network_engines_when_the_client_is_there(): void
+    {
+        $registry = new DriverRegistry(new Container);
+        $with = new EngineCatalog($registry, new CallbackExtensionInspector(static fn (): bool => true), sshAvailable: true);
+        $without = new EngineCatalog($registry, new CallbackExtensionInspector(static fn (): bool => true));
+
+        $this->assertTrue($with->describe(DatabaseType::PostgreSQL)['ssh']);
+        $this->assertFalse($with->describe(DatabaseType::SQLite)['ssh'], 'never for a file');
+        $this->assertFalse($without->describe(DatabaseType::PostgreSQL)['ssh']);
+    }
 }

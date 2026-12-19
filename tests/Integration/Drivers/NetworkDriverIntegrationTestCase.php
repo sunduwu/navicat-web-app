@@ -72,6 +72,18 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
         return $this->requiredExtension() === 'pdo_pgsql' ? ['-d', 'extension=pdo_pgsql'] : [];
     }
 
+    /** What sessionId() returns on this engine. */
+    protected function sessionIdPattern(): string
+    {
+        return '/^\d+(:\d+)?$/';
+    }
+
+    /** A statement that runs for several seconds and that the engine can interrupt. */
+    protected function cancellableSlowStatement(): string
+    {
+        return $this->slowStatement();
+    }
+
     public function test_a_running_statement_is_cancelled_from_another_connection(): void
     {
         $config = $this->config();
@@ -87,7 +99,7 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
             'IT_USERNAME' => (string) $config->username,
             'IT_PASSWORD' => $this->env($prefix.'_PASSWORD') ?? '',
             'IT_DATABASE' => (string) $config->database,
-            'IT_SLOW_SQL' => $this->slowStatement(),
+            'IT_SLOW_SQL' => $this->cancellableSlowStatement(),
         ];
         $process = proc_open(
             [...$command, base_path('tests/Fixtures/Drivers/cancellation-child.php')],
@@ -101,11 +113,11 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
         try {
             $sessionId = '';
 
-            for ($line = 0; $line < 5 && preg_match('/^\d+(:\d+)?$/', $sessionId) !== 1; $line++) {
+            for ($line = 0; $line < 5 && preg_match($this->sessionIdPattern(), $sessionId) !== 1; $line++) {
                 $sessionId = trim((string) fgets($pipes[1]));
             }
 
-            $this->assertMatchesRegularExpression('/^\d+(:\d+)?$/', $sessionId, 'The child reports its session id.');
+            $this->assertMatchesRegularExpression($this->sessionIdPattern(), $sessionId, 'The child reports its session id.');
             usleep(800_000); // let the slow statement start
 
             $started = microtime(true);
@@ -128,7 +140,7 @@ abstract class NetworkDriverIntegrationTestCase extends DriverIntegrationTestCas
         $id = $this->driver->sessionId();
 
         $this->assertNotNull($id);
-        $this->assertMatchesRegularExpression('/^\d+(:\d+)?$/', $id);
+        $this->assertMatchesRegularExpression($this->sessionIdPattern(), $id);
         $this->assertSame($id, $this->driver->sessionId(), 'Stable for one connection.');
     }
 

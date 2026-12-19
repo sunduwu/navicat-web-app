@@ -73,6 +73,7 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         Route::put('/', [ConnectionProfileController::class, 'update'])->middleware('throttle:30,1')->name('connections.update');
         Route::delete('/', [ConnectionProfileController::class, 'destroy'])->name('connections.destroy');
         Route::post('duplicate', [ConnectionProfileController::class, 'duplicate'])->middleware('throttle:30,1')->name('connections.duplicate');
+        Route::delete('ssh-host-key', [ConnectionProfileController::class, 'forgetHostKey'])->middleware('throttle:30,1')->name('connections.forget-ssh-host-key');
 
         Route::middleware('throttle:database-connect')->group(function (): void {
             Route::post('test', [ConnectionSessionController::class, 'test'])->name('connections.test');

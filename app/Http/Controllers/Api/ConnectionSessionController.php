@@ -53,7 +53,7 @@ class ConnectionSessionController extends Controller
             Gate::authorize('update', $existing);
         }
 
-        $result = $this->profiles->testSettings($user, $request->settings(), $request->password(), $existing, $request->certificateChanges());
+        $result = $this->profiles->testSettings($user, $request->settings(), $request->password(), $existing, $request->certificateChanges(), $request->sshChanges(), $request->trustedFingerprint());
 
         return response()->json(['data' => $this->presenter->testResult($result)]);
     }

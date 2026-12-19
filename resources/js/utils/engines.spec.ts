@@ -17,6 +17,7 @@ const engine = (overrides: Partial<DatabaseEngine>): DatabaseEngine => ({
     sslModes: ['disable', 'prefer'],
     sslFiles: false,
     queryExport: true,
+    ssh: false,
     ...overrides,
 });
 

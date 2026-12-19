@@ -56,13 +56,26 @@ enum DatabaseType: string
     public function sslModes(): array
     {
         return match ($this) {
-            self::PostgreSQL => SslMode::cases(),
+            self::PostgreSQL, self::CockroachDB => SslMode::cases(),
             self::MySQL, self::MariaDB => [SslMode::Disable, SslMode::Prefer, SslMode::Require, SslMode::VerifyFull],
             self::SQLServer => [SslMode::Disable, SslMode::Require, SslMode::VerifyFull],
             self::SQLite => [SslMode::Disable],
-            self::Oracle, self::CockroachDB => [SslMode::Disable, SslMode::Prefer],
+            self::Oracle => [SslMode::Disable, SslMode::Prefer],
         };
     }
+
+    /**
+     * Whether verify_full can check the server's name through an SSH tunnel. The driver
+     * connects to the tunnel's local end: only libpq takes the name to check apart from
+     * the address (host + hostaddr).
+     */
+    public function verifiesNameThroughTunnel(): bool
+    {
+        return in_array($this, [self::PostgreSQL, self::CockroachDB], true);
+    }
+
+    /** Why verify_full is refused through an SSH tunnel on engines that cannot do it. */
+    public const TUNNEL_VERIFY_FULL_MESSAGE = 'Verifying the server\'s name is not possible through an SSH tunnel on this engine: choose require instead.';
 
     /**
      * Whether uploaded CA / client certificate / key files are used. SQL Server verifies
@@ -70,7 +83,7 @@ enum DatabaseType: string
      */
     public function acceptsTlsFiles(): bool
     {
-        return in_array($this, [self::PostgreSQL, self::MySQL, self::MariaDB], true);
+        return in_array($this, [self::PostgreSQL, self::CockroachDB, self::MySQL, self::MariaDB], true);
     }
 
     /**

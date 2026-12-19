@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Database;
 
+use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionState;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Enums\DatabaseType;
@@ -11,6 +12,7 @@ use App\Exceptions\Database\DatabaseDriverException;
 use App\Models\ConnectionProfile;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Database\Ssh\SshHostKeyTrust;
 use App\Services\Export\ExportService;
 use App\Services\Import\ImportService;
 use Illuminate\Support\Facades\DB;
@@ -44,22 +46,27 @@ final class ConnectionProfileService
         private readonly ExportService $exports,
         private readonly ImportService $imports,
         private readonly CertificateInspector $certificates,
+        private readonly SshHostKeyTrust $hostKeys,
     ) {}
 
     /**
      * @param  array<string, mixed>  $attributes  Validated profile attributes (no password).
      * @param  array<string, string|null>  $certificates  TLS files to store (ConnectionSettingsRequest::certificateChanges()).
+     * @param  array<string, bool|int|string|null>  $ssh  SSH settings (ConnectionSettingsRequest::sshChanges()).
      */
-    public function create(User $owner, array $attributes, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = []): ConnectionProfile
+    public function create(User $owner, array $attributes, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = [], #[SensitiveParameter] array $ssh = [], ?string $trustedFingerprint = null): ConnectionProfile
     {
         $profile = new ConnectionProfile;
         $profile->fill($this->normalize($attributes));
         $profile->user_id = $owner->id;
         $profile->setPassword($password);
         $this->applyCertificates($profile, $certificates);
+        $this->applySsh($profile, $ssh);
+        $trusted = $this->trustHostKey($profile, $trustedFingerprint);
         $profile->save();
 
         $this->audit->record('connection.created', $owner, $this->auditContext($profile));
+        $this->auditTrust($owner, $profile, $trusted);
 
         return $profile;
     }
@@ -68,8 +75,9 @@ final class ConnectionProfileService
      * @param  array<string, mixed>  $attributes  Validated attributes; absent keys are kept.
      * @param  bool  $replacePassword  False keeps the saved password (the form left it blank).
      * @param  array<string, string|null>  $certificates  TLS files to change; absent ones are kept.
+     * @param  array<string, bool|int|string|null>  $ssh  SSH settings to change; absent ones are kept.
      */
-    public function update(User $actor, ConnectionProfile $profile, array $attributes, bool $replacePassword, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = []): ConnectionProfile
+    public function update(User $actor, ConnectionProfile $profile, array $attributes, bool $replacePassword, #[SensitiveParameter] ?string $password, #[SensitiveParameter] array $certificates = [], #[SensitiveParameter] array $ssh = [], ?string $trustedFingerprint = null): ConnectionProfile
     {
         $profile->fill($this->normalize($attributes + ['type' => $profile->type->value]));
 
@@ -78,7 +86,10 @@ final class ConnectionProfileService
         }
 
         $changedCertificates = $this->applyCertificates($profile, $certificates);
-        $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']) || $changedCertificates !== [];
+        $changedSsh = $this->applySsh($profile, $ssh);
+        $trusted = $this->trustHostKey($profile, $trustedFingerprint);
+        $changedSsh = $trusted === null ? $changedSsh : array_values(array_unique([...$changedSsh, 'ssh_host_key']));
+        $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']) || $changedCertificates !== [] || $changedSsh !== [];
 
         if ($profile->isDirty(self::TARGET_FIELDS)) {
             $this->exports->cancelForConnection($actor, $profile);
@@ -96,7 +107,9 @@ final class ConnectionProfileService
         $this->audit->record('connection.updated', $actor, $this->auditContext($profile) + [
             'password_changed' => $replacePassword,
             'certificates_changed' => implode(',', $changedCertificates),
+            'ssh_changed' => implode(',', $changedSsh),
         ]);
+        $this->auditTrust($actor, $profile, $trusted);
 
         return $profile;
     }
@@ -111,6 +124,21 @@ final class ConnectionProfileService
         $this->audit->record('connection.duplicated', $actor, $this->auditContext($copy) + ['source_id' => $source->id]);
 
         return $copy;
+    }
+
+    /**
+     * Forget the pinned SSH host key: nothing connects until a key is trusted again.
+     */
+    public function forgetHostKey(User $actor, ConnectionProfile $profile): ConnectionProfile
+    {
+        $fingerprint = $profile->ssh_host_key_fingerprint;
+        $profile->forceFill(['ssh_host_key' => null, 'ssh_host_key_fingerprint' => null])->save();
+        $this->connections->disconnect($profile->connectionKey());
+        $this->registry->markDisconnected($actor->id, $profile->id);
+
+        $this->audit->record('connection.ssh_host_key_forgotten', $actor, $this->auditContext($profile) + ['fingerprint' => $fingerprint]);
+
+        return $profile;
     }
 
     public function delete(User $actor, ConnectionProfile $profile): void
@@ -133,7 +161,8 @@ final class ConnectionProfileService
      */
     public function test(User $actor, ConnectionProfile $profile): ConnectionTestResult
     {
-        $result = $this->connections->test($this->configs->fromProfile($profile));
+        $config = $this->configs->fromProfile($profile);
+        $result = $this->unverifiedHostKey($config) ?? $this->connections->test($config);
 
         $profile->forceFill([
             'last_tested_at' => now(),
@@ -156,14 +185,27 @@ final class ConnectionProfileService
      *
      * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}  $settings
      * @param  array<string, string|null>  $certificates  TLS files typed in the dialog; absent ones come from $existing.
+     * @param  array<string, bool|int|string|null>  $ssh  SSH settings typed in the dialog; absent ones come from $existing.
      */
-    public function testSettings(User $actor, array $settings, #[SensitiveParameter] ?string $password, ?ConnectionProfile $existing = null, #[SensitiveParameter] array $certificates = []): ConnectionTestResult
+    public function testSettings(User $actor, array $settings, #[SensitiveParameter] ?string $password, ?ConnectionProfile $existing = null, #[SensitiveParameter] array $certificates = [], #[SensitiveParameter] array $ssh = [], ?string $trustedFingerprint = null): ConnectionTestResult
     {
         if ($password === null && $existing !== null) {
             $password = $existing->password;
         }
 
-        $result = $this->connections->test($this->configs->fromInput('adhoc:'.Str::uuid()->toString(), $settings, $password, $certificates, $existing));
+        $config = $this->configs->fromInput('adhoc:'.Str::uuid()->toString(), $settings, $password, $certificates, $existing, $ssh);
+
+        if ($config->ssh !== null && $config->ssh->hostKey === null && $trustedFingerprint !== null) {
+            // Confirmed in the dialog: used for this test only (stored when saving).
+            try {
+                $config = $config->withSsh($config->ssh->withHostKey($this->hostKeys->confirm($config, $trustedFingerprint)->keyLine));
+            } catch (DatabaseDriverException $exception) {
+                $config = null;
+                $result = ConnectionTestResult::failed($exception->getMessage(), $exception->errorCode());
+            }
+        }
+
+        $result = $config === null ? $result : ($this->unverifiedHostKey($config) ?? $this->connections->test($config));
 
         $this->audit->record('connection.tested_settings', $actor, [
             'connection_id' => $existing?->id,
@@ -271,6 +313,78 @@ final class ConnectionProfileService
         }
 
         return $base.' '.Str::lower(Str::random(6)).')';
+    }
+
+    /**
+     * The test result that shows an SSH server's key not trusted yet; null when there is
+     * no tunnel or its key is pinned. A server that cannot be scanned is a failed test.
+     */
+    private function unverifiedHostKey(ConnectionConfig $config): ?ConnectionTestResult
+    {
+        if ($config->ssh === null || $config->ssh->hostKey !== null) {
+            return null;
+        }
+
+        try {
+            return ConnectionTestResult::hostKeyUnverified($this->hostKeys->scan($config), $config->ssh->host);
+        } catch (DatabaseDriverException $exception) {
+            return ConnectionTestResult::failed($exception->getMessage(), $exception->errorCode());
+        }
+    }
+
+    /**
+     * Pin the key the user confirmed, after a fresh scan by the server still shows it.
+     *
+     * @throws ValidationException When the server now shows another key, or cannot be scanned.
+     */
+    private function trustHostKey(ConnectionProfile $profile, ?string $fingerprint): ?string
+    {
+        if ($fingerprint === null || ! $profile->ssh_enabled || $profile->ssh_host_key !== null) {
+            return null;
+        }
+
+        try {
+            $key = $this->hostKeys->confirm($this->configs->fromProfile($profile), $fingerprint);
+        } catch (DatabaseDriverException $exception) {
+            throw ValidationException::withMessages(['ssh.trusted_fingerprint' => $exception->getMessage()]);
+        }
+
+        $profile->ssh_host_key = $key->keyLine;
+        $profile->ssh_host_key_fingerprint = $key->fingerprint;
+
+        return $key->fingerprint;
+    }
+
+    private function auditTrust(User $actor, ConnectionProfile $profile, ?string $fingerprint): void
+    {
+        if ($fingerprint !== null) {
+            $this->audit->record('connection.ssh_host_key_trusted', $actor, $this->auditContext($profile) + ['fingerprint' => $fingerprint]);
+        }
+    }
+
+    /**
+     * Store the changed SSH settings. A changed host or port drops the pinned key.
+     *
+     * @param  array<string, bool|int|string|null>  $changes
+     * @return list<string> The fields that changed (names only: values are never logged).
+     */
+    private function applySsh(ConnectionProfile $profile, #[SensitiveParameter] array $changes): array
+    {
+        if ($profile->type->isFileBased()) {
+            $changes = ['ssh_enabled' => false];
+        }
+
+        $changed = [];
+        $existing = $profile->exists ? $profile : null;
+
+        foreach (ConnectionConfigFactory::mergeSsh($existing, $changes) as $field => $value) {
+            if ($profile->{$field} !== $value) {
+                $profile->{$field} = $value;
+                $changed[] = $field;
+            }
+        }
+
+        return $changed;
     }
 
     /**

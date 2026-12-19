@@ -181,6 +181,17 @@ export const useConnectionsStore = defineStore('connections', () => {
         }
     }
 
+    async function forgetHostKey(id: number): Promise<ConnectionProfile> {
+        const profile = await connectionsApi.forgetHostKey(id);
+        upsert(profile);
+
+        if (dialog.value.open && dialog.value.profile?.id === id) {
+            dialog.value = { open: true, profile };
+        }
+
+        return profile;
+    }
+
     function openCreate(): void {
         dialog.value = { open: true, profile: null };
     }
@@ -213,6 +224,7 @@ export const useConnectionsStore = defineStore('connections', () => {
         test,
         duplicate,
         remove,
+        forgetHostKey,
         save,
         openCreate,
         openEdit,

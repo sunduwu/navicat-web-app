@@ -46,6 +46,7 @@ final class ConnectionConfig implements JsonSerializable
         public readonly ?SshTunnelConfig $ssh = null,
         public readonly array $options = [],
         public readonly ?string $resolvedAddress = null,
+        public readonly ?TunnelEndpoint $tunnel = null,
     ) {
         if (trim($id) === '') {
             throw new InvalidArgumentException('A connection id is required.');
@@ -77,14 +78,42 @@ final class ConnectionConfig implements JsonSerializable
      * Host the driver should connect to. Using the address that ConnectionPolicy validated
      * closes the DNS-rebinding window between the check and the connection. When TLS
      * verifies the hostname, the original name is needed for certificate matching.
+     * Through an SSH tunnel, the tunnel's local end.
      */
     public function connectHost(): ?string
     {
+        if ($this->tunnel !== null) {
+            return $this->tunnel->address;
+        }
+
         if ($this->resolvedAddress === null || $this->ssl?->mode->verifiesHostname() === true) {
             return $this->host;
         }
 
         return $this->resolvedAddress;
+    }
+
+    /**
+     * Port the driver should connect to: the tunnel's local port, else the database's.
+     */
+    public function connectPort(): ?int
+    {
+        return $this->tunnel !== null ? $this->tunnel->port : $this->effectivePort();
+    }
+
+    public function withSsh(?SshTunnelConfig $ssh): self
+    {
+        return $this->copy(['ssh' => $ssh]);
+    }
+
+    public function withSsl(?SslConfig $ssl): self
+    {
+        return $this->copy(['ssl' => $ssl]);
+    }
+
+    public function withTunnel(?TunnelEndpoint $tunnel): self
+    {
+        return $this->copy(['tunnel' => $tunnel]);
     }
 
     public function withDatabase(?string $database): self
@@ -189,6 +218,7 @@ final class ConnectionConfig implements JsonSerializable
             'ssh' => $this->ssh,
             'options' => $this->options,
             'resolvedAddress' => $this->resolvedAddress,
+            'tunnel' => $this->tunnel,
             ...$overrides,
         ];
 

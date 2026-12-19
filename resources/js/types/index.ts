@@ -73,6 +73,8 @@ export interface DatabaseEngine {
     sslFiles: boolean;
     /** Whether query results can be exported in full (the statement runs read-only). */
     queryExport: boolean;
+    /** Whether connections can go through an SSH tunnel (switched on, the client found, not a file). */
+    ssh: boolean;
 }
 
 export type ConnectionStatus = 'connected' | 'disconnected';
@@ -119,6 +121,8 @@ export interface ConnectionProfile {
     sslMode: SslModeValue;
     /** Uploaded TLS files: described, never returned. */
     ssl: { ca: CertificateInfo | null; cert: CertificateInfo | null; hasKey: boolean };
+    /** SSH tunnel: secrets are only said to exist; the pinned host key by its fingerprint. */
+    ssh: SshSettings;
     connectTimeout: number;
     queryTimeout: number;
     hasPassword: boolean;
@@ -134,6 +138,25 @@ export interface ConnectionProfile {
 /** @deprecated Use ConnectionProfile. */
 export type ConnectionSummary = ConnectionProfile;
 
+export type SshAuth = 'password' | 'key';
+
+export interface SshHostKey {
+    algorithm: string;
+    fingerprint: string;
+}
+
+export interface SshSettings {
+    enabled: boolean;
+    host: string | null;
+    port: number;
+    username: string | null;
+    auth: SshAuth | null;
+    hasPassword: boolean;
+    hasKey: boolean;
+    hasPassphrase: boolean;
+    hostKey: SshHostKey | null;
+}
+
 export interface ConnectionTestResult {
     success: boolean;
     message: string;
@@ -141,6 +164,22 @@ export interface ConnectionTestResult {
     serverVersion: string | null;
     latencyMs: number | null;
     encrypted: boolean;
+    /** With errorCode "ssh_host_key_unverified": the key the SSH server showed, to confirm. */
+    hostKey?: SshHostKey;
+}
+
+/** SSH settings sent to the API. Secrets: a string replaces, null removes, absent keeps. */
+export interface SshSettingsPayload {
+    enabled: boolean;
+    host?: string | null;
+    port?: number | null;
+    username?: string | null;
+    auth?: SshAuth;
+    password?: string | null;
+    private_key?: string | null;
+    passphrase?: string | null;
+    /** The host key fingerprint the user confirmed. */
+    trusted_fingerprint?: string | null;
 }
 
 /** Fields sent when creating, updating or testing a connection (snake_case, as the API expects). */
@@ -162,6 +201,7 @@ export interface ConnectionSettingsPayload {
     ssl_ca?: string | null;
     ssl_cert?: string | null;
     ssl_key?: string | null;
+    ssh?: SshSettingsPayload;
     connect_timeout?: number | null;
     query_timeout?: number | null;
     connection_id?: number | null;

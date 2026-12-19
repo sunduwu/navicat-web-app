@@ -557,13 +557,14 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     public function applyObjectPlan(ObjectSavePlan $plan, ObjectReference $target, QueryOptions $options): ObjectApplyResult
     {
         $started = hrtime(true);
-        $transactional = $this->schemaDdlIsTransactional() && $plan->atomic;
+        $transactional = $this->objectDdlIsTransactional() && $plan->atomic;
         $config = $this->config;
         $applied = [];
 
         try {
             if ($transactional) {
                 $this->pdo()->exec($this->beginTransactionSql());
+                $this->afterObjectTransactionBegin();
             }
 
             $before = $this->routineVersions($target);
@@ -829,6 +830,23 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     {
         return true;
     }
+
+    /**
+     * Whether an atomic object save (view, routine, trigger) runs in one transaction.
+     * The same as table DDL unless the engine says otherwise (CockroachDB: views and
+     * routines can be rolled back, table changes cannot).
+     */
+    protected function objectDdlIsTransactional(): bool
+    {
+        return $this->schemaDdlIsTransactional();
+    }
+
+    /**
+     * Session setup right after an object save's BEGIN.
+     *
+     * @throws PDOException
+     */
+    protected function afterObjectTransactionBegin(): void {}
 
     /**
      * Statements of a schema plan to run outside its transaction.

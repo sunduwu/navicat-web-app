@@ -1,6 +1,6 @@
 # Phase 9B — Backup and restore (design)
 
-Status: draft, 2026-12-21. Phase 9 (Administration) is split into three parts:
+Status: approved by the user on 2026-12-21. Phase 9 (Administration) is split into three parts:
 - **9A:** users, permissions, sharing and audit. Merged as PR #13.
 - **9B:** backup and restore, including scheduled backups (this document).
 - **9C:** monitoring.

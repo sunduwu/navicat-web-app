@@ -5,8 +5,14 @@ import { ApiError } from '@/services/http';
 import { importsApi } from '@/services/imports';
 import { PIECE_BYTES, useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
+import { useConnectionsStore } from '@/stores/connections';
 import { useMessagesStore } from '@/stores/messages';
+import type { ConnectionProfile } from '@/types';
 import type { DataImport, DataImportDetail, ImportTarget } from '@/types/imports';
+
+vi.mock('@inertiajs/vue3', () => ({
+    usePage: () => ({ props: { engines: [{ type: 'oracle', label: 'Oracle Database', closedFeatures: ['designer', 'objectEditor', 'export', 'import'] }] } }),
+}));
 
 vi.mock('@/services/imports', () => ({
     importsApi: { list: vi.fn(), create: vi.fn(), append: vi.fn(), get: vi.fn(), inspect: vi.fn(), start: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
@@ -185,5 +191,15 @@ describe('imports store', () => {
 
         expect(api.start).toHaveBeenCalledWith('i1', {});
         expect(store.items[0]?.status).toBe('queued');
+    });
+
+    it('does not open on an engine that does not have the feature yet', () => {
+        useConnectionsStore().hydrate([{ id: 9, name: 'Ora', type: 'oracle', state: { status: 'connected' } } as unknown as ConnectionProfile]);
+        const store = useImportsStore();
+
+        store.openWizard({ kind: 'table', connectionId: 9, database: 'ORCLPDB1', schema: 'HR', table: 'EMP' } as never);
+
+        expect(store.wizard).toBeNull();
+        expect(useMessagesStore().items.at(-1)?.text).toBe('Import is not available for Oracle Database yet.');
     });
 });

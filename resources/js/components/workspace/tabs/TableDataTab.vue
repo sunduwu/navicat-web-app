@@ -41,6 +41,7 @@ import type { RowFilter, RowsQuery, SortClause, TableLocation, TablePage } from 
 import type { ExportScope, RowKey } from '@/types/exports';
 import type { CellValue, ResultColumnMeta } from '@/types/query';
 import type { WorkspaceTab } from '@/types/workspace';
+import { closedFeatureHint } from '@/utils/engines';
 import { importHint } from '@/utils/importMenus';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
 
@@ -63,7 +64,9 @@ const location = computed<TableLocation | null>(() =>
     params.value ? { database: params.value.database, schema: params.value.schema, table: params.value.table } : null,
 );
 const canExport = computed(() => page$.props.auth.permissions.includes('data.export'));
-const importHintText = computed(() => importHint('table', page$.props.auth.permissions));
+const importHintText = computed(() => closedFeatureHint(profile.value?.type, 'import') ?? importHint('table', page$.props.auth.permissions));
+/** Why server exports are not offered on this engine (Oracle: core only), or undefined. */
+const serverExportHint = computed(() => closedFeatureHint(profile.value?.type, 'export') ?? undefined);
 
 /** Imports that completed into this table; those since the rows were read offer a refresh. */
 const importCount = computed(() => (params.value ? imports.changes(params.value.connectionId, params.value.database, params.value.schema, params.value.table) : 0));
@@ -406,8 +409,8 @@ function exportRows(event: MouseEvent): void {
         { type: 'item', id: 'export-json', label: 'JSON', disabled: rows.length === 0, action: () => downloadText(`${name}.json`, toJson(columns, rows), 'application/json') },
         { type: 'separator' },
         { type: 'heading', label: 'Export on the Server' },
-        { type: 'item', id: 'export-all', label: 'All Rows…', action: () => openDialog('all') },
-        { type: 'item', id: 'export-more', label: 'More Formats…', action: () => openDialog() },
+        { type: 'item', id: 'export-all', label: 'All Rows…', unavailable: serverExportHint.value, action: () => openDialog('all') },
+        { type: 'item', id: 'export-more', label: 'More Formats…', unavailable: serverExportHint.value, action: () => openDialog() },
     ]);
 }
 

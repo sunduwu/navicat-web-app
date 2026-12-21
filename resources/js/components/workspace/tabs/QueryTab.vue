@@ -855,6 +855,7 @@ const results = useResizable({ storageKey: 'dbstudio.query.resultsHeight', initi
                         :elapsed-ms="elapsedMs"
                         :export-name="tab.title"
                         :script="exportScript"
+                        :engine="profile?.type ?? null"
                         @reveal="reveal"
                     />
                 </div>

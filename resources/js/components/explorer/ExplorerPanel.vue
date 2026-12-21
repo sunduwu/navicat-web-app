@@ -46,11 +46,12 @@ import { useExportsStore } from '@/stores/exports';
 import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
-import type { ConnectionProfile, DatabaseEngine } from '@/types';
+import type { ConnectionProfile, DatabaseEngine, EngineFeature } from '@/types';
 import type { ExplorerLocation, ExplorerNode, SearchHit } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
 import type { MaintenanceAction, ObjectAction, ObjectEditorInfo, ObjectLocation } from '@/types/objects';
 import type { TableActionKind } from '@/types/schema';
+import { closedFeatureHint } from '@/utils/engines';
 import {
     connectionNodeId,
     databaseNodes,
@@ -139,8 +140,17 @@ function editorInfo(node: ExplorerNode): ObjectEditorInfo | 'loading' | null {
     return 'loading';
 }
 
+/** Why a feature is not offered on this node's engine (Oracle: core only), or null. */
+function closedHint(node: ExplorerNode, feature: EngineFeature): string | null {
+    return closedFeatureHint(ownerOf(node)?.type, feature, props.engines);
+}
+
 function objectItems(node: ExplorerNode): MenuEntry[] {
     const profile = ownerOf(node);
+
+    if (closedHint(node, 'objectEditor') !== null) {
+        return [];
+    }
     const entries = objectMenuEntries(node, {
         info: editorInfo(node),
         supportsSchemas: profile?.supportsSchemas ?? false,
@@ -165,12 +175,13 @@ function tableActionItems(node: ExplorerNode): MenuEntry[] {
 
     const target = { connectionId: location.connectionId, database: location.database, schema: location.schema ?? null, table: location.object };
     const open = (action: TableActionKind) => (tableAction.value = { action, engine: profile.type, location: target });
+    const unavailable = closedHint(node, 'designer') ?? schemaHint.value;
 
     return [
         { type: 'separator' },
-        { type: 'item', id: 'table-rename', label: 'Rename…', icon: TextCursorInput, unavailable: schemaHint.value, action: () => open('rename') },
-        { type: 'item', id: 'table-truncate', label: 'Truncate…', icon: Eraser, danger: true, unavailable: schemaHint.value, action: () => open('truncate') },
-        { type: 'item', id: 'table-drop', label: 'Drop…', icon: Trash2, danger: true, unavailable: schemaHint.value, action: () => open('drop') },
+        { type: 'item', id: 'table-rename', label: 'Rename…', icon: TextCursorInput, unavailable, action: () => open('rename') },
+        { type: 'item', id: 'table-truncate', label: 'Truncate…', icon: Eraser, danger: true, unavailable, action: () => open('truncate') },
+        { type: 'item', id: 'table-drop', label: 'Drop…', icon: Trash2, danger: true, unavailable, action: () => open('drop') },
     ];
 }
 
@@ -189,13 +200,17 @@ function newTableItems(node: ExplorerNode): MenuEntry[] {
             id: 'node-new-table',
             label: 'New Table…',
             icon: SquarePlus,
-            unavailable: schemaHint.value,
+            unavailable: closedHint(node, 'designer') ?? schemaHint.value,
             action: () => openNewTable({ connectionId: location.connectionId, database: location.database!, schema: location.schema ?? null }),
         },
     ];
 }
 
 function exportItems(node: ExplorerNode): MenuEntry[] {
+    if (closedHint(node, 'export') !== null) {
+        return [];
+    }
+
     return exportMenuEntries(node, {
         supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
         canExport: canExport.value,
@@ -204,6 +219,10 @@ function exportItems(node: ExplorerNode): MenuEntry[] {
 }
 
 function importItems(node: ExplorerNode): MenuEntry[] {
+    if (closedHint(node, 'import') !== null) {
+        return [];
+    }
+
     return importMenuEntries(node, {
         supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
         permissions: page.props.auth.permissions,

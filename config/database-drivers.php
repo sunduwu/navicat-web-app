@@ -20,6 +20,7 @@ declare(strict_types=1);
 use App\Drivers\CockroachDB\CockroachDbDriver;
 use App\Drivers\MariaDB\MariaDbDriver;
 use App\Drivers\MySQL\MySqlDriver;
+use App\Drivers\Oracle\OracleDriver;
 use App\Drivers\PostgreSQL\PostgreSqlDriver;
 use App\Drivers\SQLite\SqliteDriver;
 use App\Drivers\SQLServer\SqlServerDriver;
@@ -34,6 +35,8 @@ return [
         DatabaseType::CockroachDB->value => CockroachDbDriver::class,
         DatabaseType::SQLite->value => SqliteDriver::class,
         DatabaseType::SQLServer->value => SqlServerDriver::class,
+        // Phase 8C: core only (no designer, object editor, export or import), untested on a real server.
+        DatabaseType::Oracle->value => OracleDriver::class,
     ],
 
 ];

@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ObjectTab from '@/components/workspace/tabs/ObjectTab.vue';
+import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
 import { objectApi } from '@/services/objects';
 import { useConnectionsStore } from '@/stores/connections';
@@ -11,11 +12,13 @@ import type { ConnectionProfile } from '@/types';
 import type { ObjectEditorInfo } from '@/types/objects';
 import type { WorkspaceTab } from '@/types/workspace';
 
-const page = { props: { auth: { permissions: ['structure.view', 'sql.execute', 'schema.modify'] } } };
+const page = { props: { auth: { permissions: ['structure.view', 'sql.execute', 'schema.modify'] }, engines: [] as { type: string; label: string; closedFeatures: string[] }[] } };
 vi.mock('@inertiajs/vue3', () => ({ usePage: () => page }));
 
 // The editor itself is covered by ObjectEditor.spec; here Monaco never loads.
 vi.mock('@/editor/useMonaco', () => ({ LIGHT_THEME: 'light', DARK_THEME: 'dark', loadMonaco: () => new Promise(() => undefined) }));
+
+vi.mock('@/services/explorer', () => ({ explorerApi: { definition: vi.fn() } }));
 
 vi.mock('@/services/objects', () => ({
     objectApi: { definition: vi.fn(), preview: vi.fn(), apply: vi.fn(), action: vi.fn(), maintenance: vi.fn(), run: vi.fn() },
@@ -64,6 +67,7 @@ describe('ObjectTab', () => {
         setActivePinia(createPinia());
         vi.clearAllMocks();
         page.props.auth.permissions = ['structure.view', 'sql.execute', 'schema.modify'];
+        page.props.engines = [];
     });
 
     function mountActive(tab: WorkspaceTab) {
@@ -190,4 +194,22 @@ describe('ObjectTab', () => {
         expect(state.dirty.value).toBe(false);
         confirm.mockRestore();
     });
+
+    it('shows the definition read-only on an engine without the object editor', async () => {
+        useConnectionsStore().hydrate([
+            { id: 7, name: 'Ora', type: 'oracle', supportsSchemas: true, state: { status: 'connected' } } as unknown as ConnectionProfile,
+        ]);
+        page.props.engines = [{ type: 'oracle', label: 'Oracle Database', closedFeatures: ['designer', 'objectEditor', 'export', 'import'] }];
+        vi.mocked(explorerApi).definition.mockResolvedValue({ definition: 'CREATE OR REPLACE TRIGGER "SALES"."ORDERS_TOUCH" BEFORE INSERT ON orders BEGIN NULL; END;' });
+
+        const wrapper = mountActive(triggerTab);
+        await flushPromises();
+
+        expect(api.definition).not.toHaveBeenCalled();
+        expect(vi.mocked(explorerApi).definition).toHaveBeenCalledWith(7, { database: 'shop', schema: 'sales', type: 'trigger', name: 'orders_touch', table: 'orders' }, false);
+        expect(wrapper.find('[data-testid="definition-text"]').text()).toContain('BEFORE INSERT ON orders');
+        expect(wrapper.find('[data-testid="editor-unavailable"]').text()).toBe('The object editor is not available for Oracle Database yet.');
+        expect(wrapper.findComponent({ name: 'ObjectEditor' }).exists()).toBe(false);
+    });
 });
+

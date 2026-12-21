@@ -87,6 +87,48 @@ class SqlSplitterTest extends TestCase
         $this->assertSame($expected, self::split($type, $sql));
     }
 
+    public function test_oracle_sql_statements_lose_their_semicolon(): void
+    {
+        $this->assertSame(['SELECT 1 FROM dual', 'UPDATE t SET a = 1'], self::split(DatabaseType::Oracle, "SELECT 1 FROM dual;\nUPDATE t SET a = 1;"));
+    }
+
+    public function test_oracle_plsql_units_end_at_a_slash_line(): void
+    {
+        $unit = "CREATE OR REPLACE PROCEDURE p AS\n  x VARCHAR2(10);\nBEGIN\n  x := 'a;b';\n  x := q'[c;d]';\n  BEGIN NULL; END;\nEND;";
+
+        $this->assertSame([$unit, 'SELECT 1 FROM dual'], self::split(DatabaseType::Oracle, $unit."\n/\nSELECT 1 FROM dual;"));
+        // The slash line may carry spaces; CRLF line ends.
+        $this->assertSame(['BEGIN NULL; END;', 'SELECT 2 FROM dual'], self::split(DatabaseType::Oracle, "BEGIN NULL; END;\r\n  /  \r\nSELECT 2 FROM dual"));
+        $this->assertSame(
+            ["CREATE OR REPLACE PACKAGE BODY pk AS\n  PROCEDURE a IS BEGIN NULL; END;\nEND pk;", "CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW\nBEGIN\n  :NEW.a := 1;\nEND;"],
+            self::split(DatabaseType::Oracle, "CREATE OR REPLACE PACKAGE BODY pk AS\n  PROCEDURE a IS BEGIN NULL; END;\nEND pk;\n/\nCREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW\nBEGIN\n  :NEW.a := 1;\nEND;\n/\n"),
+        );
+    }
+
+    public function test_oracle_anonymous_block_without_slash_runs_to_the_end(): void
+    {
+        $this->assertSame(['BEGIN NULL; END;'], self::split(DatabaseType::Oracle, 'BEGIN NULL; END;'));
+        $this->assertSame(["DECLARE\n  n NUMBER;\nBEGIN\n  n := 1;\nEND;"], self::split(DatabaseType::Oracle, "DECLARE\n  n NUMBER;\nBEGIN\n  n := 1;\nEND;\n"));
+    }
+
+    public function test_oracle_q_quotes_with_other_delimiters(): void
+    {
+        foreach (["q'{it's;b}'", "q'<it's;b>'", "q'!it's;b!'", "Q'(it's;b)'", "nq'[it's;b]'"] as $literal) {
+            $this->assertSame(["SELECT $literal FROM dual", 'SELECT 2 FROM dual'], self::split(DatabaseType::Oracle, "SELECT $literal FROM dual; SELECT 2 FROM dual;"), $literal);
+        }
+    }
+
+    public function test_a_slash_inside_a_line_is_not_a_terminator(): void
+    {
+        $this->assertSame(['SELECT 4 / 2 FROM dual'], self::split(DatabaseType::Oracle, 'SELECT 4 / 2 FROM dual;'));
+        $this->assertSame(["SELECT 4\n/ 2 FROM dual"], self::split(DatabaseType::Oracle, "SELECT 4\n/ 2 FROM dual;"));
+    }
+
+    public function test_oracle_leading_words_skip_comments(): void
+    {
+        $this->assertSame(['DROP', 'TABLE'], (new SqlSplitter(SqlDialect::for(DatabaseType::Oracle)))->leadingWords("/* x */ -- y\n DROP TABLE t", 2));
+    }
+
     public function test_sql_server_scripts_split_only_on_go_lines(): void
     {
         $this->assertSame(

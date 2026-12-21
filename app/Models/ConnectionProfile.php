@@ -37,6 +37,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $ssl_cert PEM, encrypted at rest
  * @property string|null $ssl_key PEM, encrypted at rest
  * @property array{ca?: array<string, string>|null, cert?: array<string, string>|null}|null $ssl_meta
+ * @property array<string, string>|null $options Engine parameters (Oracle: oracle_connect_by).
  * @property bool $ssh_enabled
  * @property string|null $ssh_host
  * @property int $ssh_port
@@ -79,6 +80,7 @@ class ConnectionProfile extends Model
         'ssl_mode',
         'connect_timeout',
         'query_timeout',
+        'options',
     ];
 
     /**
@@ -119,6 +121,7 @@ class ConnectionProfile extends Model
             'ssl_cert' => EncryptedCredential::class,
             'ssl_key' => EncryptedCredential::class,
             'ssl_meta' => 'array',
+            'options' => 'array',
             'ssh_enabled' => 'boolean',
             'ssh_port' => 'integer',
             'ssh_password' => EncryptedCredential::class,

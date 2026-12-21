@@ -908,6 +908,14 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
     }
 
     /**
+     * The "is empty" filter ("is not empty" when negated) of a column read as text.
+     */
+    protected function emptyCondition(string $textExpression, bool $negate): string
+    {
+        return $textExpression.($negate ? " <> ''" : " = ''");
+    }
+
+    /**
      * A value written as an SQL literal of this engine (SQL preview only).
      */
     protected function literal(bool|int|float|string|null $value): string
@@ -989,8 +997,8 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
             FilterOperator::EndsWith => $like('%'.self::escapeLike($value)),
             FilterOperator::IsNull => $column.' IS NULL',
             FilterOperator::IsNotNull => $column.' IS NOT NULL',
-            FilterOperator::IsEmpty => $this->textExpression($column)." = ''",
-            FilterOperator::IsNotEmpty => $this->textExpression($column)." <> ''",
+            FilterOperator::IsEmpty => $this->emptyCondition($this->textExpression($column), false),
+            FilterOperator::IsNotEmpty => $this->emptyCondition($this->textExpression($column), true),
         };
     }
 
@@ -1183,10 +1191,22 @@ abstract class AbstractPdoDriver implements DatabaseDriverInterface, ObjectEdito
             }
 
             /** @var list<mixed> $row */
-            $rows[] = $this->values->convertRow($row, $nativeTypes);
+            $rows[] = $this->convertFetchedRow($row, $nativeTypes);
         }
 
         return new QueryResult($columns, $rows, $this->elapsedMs($startedNs), truncated: $truncated);
+    }
+
+    /**
+     * A fetched row as cell values.
+     *
+     * @param  list<mixed>  $row
+     * @param  list<string|null>  $nativeTypes
+     * @return list<scalar|BinaryValue|null>
+     */
+    protected function convertFetchedRow(array $row, array $nativeTypes): array
+    {
+        return $this->values->convertRow($row, $nativeTypes);
     }
 
     /**

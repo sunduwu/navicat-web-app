@@ -57,6 +57,37 @@ class EngineCatalogTest extends TestCase
         $this->assertNotContains('Procedures', array_column($sqlite['objectTypes'], 'label'));
     }
 
+    public function test_oracle_needs_pdo_oci_offers_no_tls_and_is_marked_untested(): void
+    {
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), new CallbackExtensionInspector(static fn (): bool => false));
+
+        $oracle = $catalog->describe(DatabaseType::Oracle);
+        $this->assertSame('pdo_oci', $oracle['requiredExtension']);
+        $this->assertSame(['disable'], $oracle['sslModes']);
+        $this->assertFalse($oracle['verified']);
+
+        foreach (DatabaseType::cases() as $type) {
+            if ($type !== DatabaseType::Oracle) {
+                $this->assertTrue($catalog->describe($type)['verified'], $type->value);
+            }
+        }
+    }
+
+    public function test_oracle_names_its_closed_features_and_offers_no_query_export(): void
+    {
+        $catalog = new EngineCatalog(new DriverRegistry(new Container), new CallbackExtensionInspector(static fn (): bool => true));
+
+        $oracle = $catalog->describe(DatabaseType::Oracle);
+        $this->assertSame(['designer', 'objectEditor', 'export', 'import'], $oracle['closedFeatures']);
+        $this->assertFalse($oracle['queryExport']);
+
+        foreach (DatabaseType::cases() as $type) {
+            if ($type !== DatabaseType::Oracle) {
+                $this->assertSame([], $catalog->describe($type)['closedFeatures'], $type->value);
+            }
+        }
+    }
+
     public function test_ssh_is_offered_for_network_engines_when_the_client_is_there(): void
     {
         $registry = new DriverRegistry(new Container);

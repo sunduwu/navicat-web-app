@@ -44,6 +44,7 @@ final class ConnectionConfigFactory
             queryTimeout: $profile->query_timeout,
             certificates: ['ssl_ca' => $profile->ssl_ca, 'ssl_cert' => $profile->ssl_cert, 'ssl_key' => $profile->ssl_key],
             ssh: $this->sshFromAttributes(self::sshAttributes($profile)),
+            options: self::options($profile->type, $profile->options),
         );
     }
 
@@ -112,7 +113,7 @@ final class ConnectionConfigFactory
     }
 
     /**
-     * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}  $input  Validated input.
+     * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null, options?: array<string, string>|null}  $input  Validated input.
      * @param  array<string, string|null>  $certificates  Changed TLS files (ssl_ca, ssl_cert, ssl_key): a value replaces, null removes, an absent key keeps what $existing has.
      * @param  array<string, bool|int|string|null>  $ssh  Changed SSH settings (ConnectionSettingsRequest::sshChanges()); absent ones come from $existing.
      */
@@ -138,6 +139,7 @@ final class ConnectionConfigFactory
             queryTimeout: $input['query_timeout'] ?? 30,
             certificates: $certificates,
             ssh: $this->sshFromAttributes(self::mergeSsh($existing, $ssh)),
+            options: self::options(DatabaseType::from($input['type']), $input['options'] ?? null),
         );
     }
 
@@ -159,6 +161,7 @@ final class ConnectionConfigFactory
 
     /**
      * @param  array<string, string|null>  $certificates  ssl_ca, ssl_cert, ssl_key PEM text.
+     * @param  array<string, string>  $options  Engine parameters (Oracle: oracle_connect_by).
      */
     private function build(
         string $id,
@@ -174,6 +177,7 @@ final class ConnectionConfigFactory
         int $queryTimeout,
         #[SensitiveParameter] array $certificates = [],
         ?SshTunnelConfig $ssh = null,
+        array $options = [],
     ): ConnectionConfig {
         if ($type->isFileBased()) {
             return new ConnectionConfig(
@@ -197,6 +201,22 @@ final class ConnectionConfigFactory
             queryTimeoutSeconds: $queryTimeout,
             ssl: new SslConfig($sslMode, $certificates['ssl_ca'] ?? null, $certificates['ssl_cert'] ?? null, $certificates['ssl_key'] ?? null),
             ssh: $ssh,
+            options: $options,
         );
+    }
+
+    /**
+     * The engine parameters a driver may read; anything else stored is dropped.
+     *
+     * @param  array<mixed>|null  $stored
+     * @return array<string, string>
+     */
+    private static function options(DatabaseType $type, ?array $stored): array
+    {
+        if ($type !== DatabaseType::Oracle) {
+            return [];
+        }
+
+        return ['oracle_connect_by' => ($stored['oracle_connect_by'] ?? null) === 'sid' ? 'sid' : 'service'];
     }
 }

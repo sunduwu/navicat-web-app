@@ -6,6 +6,7 @@ namespace App\Http\Presenters;
 
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Enums\DatabaseObjectType;
+use App\Enums\DatabaseType;
 use App\Models\ConnectionProfile;
 use App\Models\User;
 use App\Services\Database\DatabaseConnectionRegistry;
@@ -40,6 +41,8 @@ final class ConnectionProfilePresenter
             'effectivePort' => $profile->type->isFileBased() ? null : ($profile->port ?? $profile->type->defaultPort()),
             'username' => $profile->username,
             'database' => $profile->database,
+            // Oracle: whether "database" is a service name or a SID.
+            'oracleConnectBy' => $profile->type === DatabaseType::Oracle ? (($profile->options['oracle_connect_by'] ?? null) === 'sid' ? 'sid' : 'service') : null,
             'filePath' => $profile->file_path,
             'sslMode' => $profile->ssl_mode->value,
             // Uploaded TLS files: described, never returned.

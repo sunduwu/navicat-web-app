@@ -18,6 +18,14 @@ const connectionsStore = useConnectionsStore();
 
 const environment = computed(() => page.props.app.environment);
 const connected = computed(() => connectionsStore.items.filter((profile) => profile.state.status === 'connected'));
+
+/** Oracle keeps its commit model in the SQL editor: a reminder on its query tabs. */
+const oracleQueryTab = computed(() => {
+    const tab = workspace.activeTab;
+    const id = tab?.kind === 'query' ? tab.params.connectionId : null;
+
+    return typeof id === 'number' && connectionsStore.byId(id)?.type === 'oracle';
+});
 </script>
 
 <template>
@@ -39,6 +47,13 @@ const connected = computed(() => connectionsStore.items.filter((profile) => prof
         <span class="h-3 w-px bg-line" aria-hidden="true" />
         <span class="shrink-0">{{ workspace.tabs.length }} {{ workspace.tabs.length === 1 ? 'tab' : 'tabs' }}</span>
         <span v-if="workspace.activeTab" class="min-w-0 truncate">· {{ workspace.activeTab.title }}</span>
+        <span
+            v-if="oracleQueryTab"
+            class="shrink-0 rounded bg-warning/15 px-1.5 text-[10.5px] font-medium text-warning"
+            title="Autocommit is off: changes not committed in a run are rolled back at its end"
+            data-testid="status-commit-model"
+            >Oracle: changes need COMMIT</span
+        >
 
         <div class="ml-auto flex shrink-0 items-center gap-3">
             <button

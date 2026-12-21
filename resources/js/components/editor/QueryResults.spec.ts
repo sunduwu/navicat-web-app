@@ -193,4 +193,21 @@ describe('QueryResults', () => {
         expect(denied.find('[data-testid="export-full"]').exists()).toBe(false);
         permissions.value = ['sql.execute', 'data.export'];
     });
+
+    it('oracle wording for a rolled-back run', () => {
+        const done = run([statement({ sql: "UPDATE t SET a = 1", affectedRows: 1 })], { transactionRolledBack: true });
+        const oracle = mount(QueryResults, { props: { ...props, run: done, engine: 'oracle' } });
+        const other = mount(QueryResults, { props: { ...props, run: done, engine: 'pgsql' } });
+
+        expect(oracle.find('[data-testid="rolled-back"]').text()).toBe('Changes not committed in this run were rolled back: add COMMIT to keep them.');
+        expect(other.find('[data-testid="rolled-back"]').text()).toBe('A transaction left open by the script was rolled back');
+    });
+
+    it("shows the note that Oracle's DDL committed earlier changes", () => {
+        const note = 'Oracle committed the earlier changes when it ran the DDL statement.';
+        const wrapper = mount(QueryResults, { props: { ...props, run: run([statement({ sql: 'CREATE TABLE t (a NUMBER)', messages: [note] })]), engine: 'oracle' } });
+
+        expect(wrapper.find('[data-testid="query-messages"]').text()).toContain(note);
+    });
 });
+

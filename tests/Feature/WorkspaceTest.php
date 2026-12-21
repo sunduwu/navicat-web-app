@@ -58,8 +58,11 @@ class WorkspaceTest extends TestCase
                 ->where("engines.{$pgsql}.extensionLoaded", false)
                 ->where("engines.{$pgsql}.available", false)
                 ->where("engines.{$oracle}.type", 'oracle')
-                ->where("engines.{$oracle}.driverRegistered", false)
-                ->where("engines.{$oracle}.available", false));
+                // Phase 8C: every engine has a driver now; Oracle needs pdo_oci (loaded here).
+                ->where("engines.{$oracle}.driverRegistered", true)
+                ->where("engines.{$oracle}.requiredExtension", 'pdo_oci')
+                ->where("engines.{$oracle}.available", true)
+                ->where("engines.{$oracle}.verified", false));
     }
 
     public function test_shared_auth_props_expose_no_secrets(): void

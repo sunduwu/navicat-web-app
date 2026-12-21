@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Connections;
 
+use App\Drivers\Oracle\OracleConnectDescriptor;
 use App\Enums\DatabaseType;
 use App\Enums\SslMode;
 use App\Models\ConnectionProfile;
@@ -60,7 +61,13 @@ abstract class ConnectionSettingsRequest extends FormRequest
             'port' => $fileBased ? ['prohibited'] : ['nullable', 'integer', 'between:1,65535'],
             'username' => $fileBased ? ['prohibited'] : ['required', 'string', 'max:128', 'regex:'.self::SAFE_NAME_PATTERN],
             'password' => $fileBased ? ['prohibited'] : ['nullable', 'string', 'max:1024'],
-            'database' => $fileBased ? ['prohibited'] : ['nullable', 'string', 'max:128', 'regex:'.self::SAFE_NAME_PATTERN],
+            'database' => match (true) {
+                $fileBased => ['prohibited'],
+                // A service name or SID goes into the connect descriptor: a plain name only.
+                $type === DatabaseType::Oracle => ['required', 'string', 'max:128', 'regex:'.OracleConnectDescriptor::NAME_PATTERN],
+                default => ['nullable', 'string', 'max:128', 'regex:'.self::SAFE_NAME_PATTERN],
+            },
+            'oracle_connect_by' => $type === DatabaseType::Oracle ? ['nullable', 'string', Rule::in(['service', 'sid'])] : ['prohibited'],
             'file_path' => $fileBased ? ['required', 'string', 'max:255', 'regex:'.self::FILE_PATTERN] : ['prohibited'],
             'ssl_mode' => ['nullable', 'string', Rule::in($this->sslModes($type))],
             // TLS files as PEM text: absent keeps the stored one, null removes it.
@@ -86,7 +93,7 @@ abstract class ConnectionSettingsRequest extends FormRequest
     /**
      * Validated settings in the shape ConnectionConfigFactory::fromInput() expects.
      *
-     * @return array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}
+     * @return array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null, options?: array<string, string>|null}
      */
     public function settings(): array
     {
@@ -103,6 +110,7 @@ abstract class ConnectionSettingsRequest extends FormRequest
             'ssl_mode' => $this->stringOrNull('ssl_mode') ?? $type->defaultSslMode()->value,
             'connect_timeout' => $this->filled('connect_timeout') ? (int) $this->validated('connect_timeout') : (int) ($timeouts['connect_default'] ?? 10),
             'query_timeout' => $this->filled('query_timeout') ? (int) $this->validated('query_timeout') : (int) ($timeouts['query_default'] ?? 30),
+            'options' => $type === DatabaseType::Oracle ? ['oracle_connect_by' => $this->stringOrNull('oracle_connect_by') ?? 'service'] : null,
         ];
     }
 

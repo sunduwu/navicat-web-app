@@ -19,6 +19,8 @@ const props = defineProps<{
     exportName: string;
     /** What `run` was made from: the full result is exported by running the statement again. Not given for routines: they would have their effects twice. */
     script?: RunScript | null;
+    /** Engine of the connection the run used: Oracle keeps its own commit model. */
+    engine?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -242,7 +244,12 @@ function exportFull(statement: StatementResult): void {
                         <span v-if="run.cancelled" class="flex items-center gap-1 text-warning"><Ban class="size-3" /> Cancelled</span>
                         <span v-if="run.notRun > 0" class="text-warning">{{ plural(run.notRun, 'statement') }} not run</span>
                         <span v-if="run.transactionRolledBack" class="flex items-center gap-1 text-warning">
-                            <Undo2 class="size-3" /> A transaction left open by the script was rolled back
+                            <Undo2 class="size-3" />
+                            <span data-testid="rolled-back">{{
+                                engine === 'oracle'
+                                    ? 'Changes not committed in this run were rolled back: add COMMIT to keep them.'
+                                    : 'A transaction left open by the script was rolled back'
+                            }}</span>
                         </span>
                     </div>
 

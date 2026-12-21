@@ -267,7 +267,6 @@ class ConnectionProfileApiTest extends TestCase
     {
         return [
             'unknown engine' => [['type' => 'mongodb'], 'type'],
-            'planned engine' => [['type' => 'oracle'], 'type'],
             'port out of range' => [['port' => 70000], 'port'],
             'host with DSN injection' => [['host' => 'db;dbname=other'], 'host'],
             'host with path' => [['host' => 'db.example.com/x'], 'host'],

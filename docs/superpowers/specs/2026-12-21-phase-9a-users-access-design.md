@@ -1,6 +1,6 @@
 # Phase 9A — Users, permissions, connection sharing and the audit log (design)
 
-Status: draft, for approval. Phase 9 (Administration, CLAUDE.md §11–§13, §20) is split in three: **9A** users, configurable permissions, connection sharing and the audit log (this document); **9B** backup and restore with scheduled backups; **9C** monitoring.
+Status: approved by the user on 2026-12-21. Phase 9 (Administration, CLAUDE.md §11–§13, §20) is split in three: **9A** users, configurable permissions, connection sharing and the audit log (this document); **9B** backup and restore with scheduled backups; **9C** monitoring.
 
 ## 1. Intent
 

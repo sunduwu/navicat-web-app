@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
 import { Copy, Eye, Layers, Link2, LoaderCircle, Plug, RefreshCw, SquareFunction, SquareTerminal, TriangleAlert, Zap } from 'lucide-vue-next';
 import { computed, nextTick, ref, watch } from 'vue';
 import ObjectEditor from '@/components/objects/ObjectEditor.vue';
 import { definitionLocation, definitionParams, useObjectTabs } from '@/composables/useObjectTabs';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
@@ -24,7 +24,6 @@ import { TYPE_LABELS } from '@/utils/explorerNodes';
  */
 const props = defineProps<{ tab: WorkspaceTab }>();
 
-const page = usePage();
 const store = useConnectionsStore();
 const messages = useMessagesStore();
 const workspace = useWorkspaceStore();
@@ -34,7 +33,8 @@ const { openStructure, openObjectEditor } = useObjectTabs();
 const params = computed(() => definitionParams(props.tab.params));
 const location = computed<ObjectLocation | null>(() => (params.value ? definitionLocation(params.value) : null));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
-const permissions = computed<string[]>(() => page.props.auth?.permissions ?? []);
+// Phase 9A: the connection's own permissions (a read share edits nothing).
+const permissions = useConnectionPermissions(() => params.value?.connectionId).permissions;
 const canModify = computed(() => permissions.value.includes('schema.modify'));
 const canExecute = computed(() => permissions.value.includes('sql.execute'));
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { router, usePage } from '@inertiajs/vue3';
-import { onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
+import ChangePasswordRequired from '@/components/dialogs/ChangePasswordRequired.vue';
 import ExportDialog from '@/components/export/ExportDialog.vue';
 import ImportWizard from '@/components/import/ImportWizard.vue';
 import MainToolbar from '@/components/layout/MainToolbar.vue';
@@ -18,6 +19,8 @@ import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 const page = usePage();
+/** Phase 9A: an administrator-set password must be changed first (the API answers 409 until then). */
+const mustChangePassword = computed(() => page.props.auth.user?.mustChangePassword === true);
 const layout = useLayoutStore();
 const messages = useMessagesStore();
 const workspace = useWorkspaceStore();
@@ -74,11 +77,11 @@ let removeNetworkErrorListener: (() => void) | undefined;
 onMounted(() => {
     messages.push('info', `Signed in as ${page.props.auth.user?.name} (${page.props.auth.user?.roleLabel}).`);
 
-    if (page.props.auth.permissions.includes('data.export')) {
+    if (page.props.auth.permissions.includes('data.export') && !mustChangePassword.value) {
         exports.startWatching();
     }
 
-    if (page.props.auth.permissions.includes('data.import')) {
+    if (page.props.auth.permissions.includes('data.import') && !mustChangePassword.value) {
         imports.startWatching();
     }
 
@@ -171,5 +174,6 @@ function onHandleKeydown(event: KeyboardEvent, resizer: typeof sidebar, axis: 'x
         <ContextMenu />
         <ExportDialog v-if="exports.dialog" :target="exports.dialog" @close="exports.closeDialog()" />
         <ImportWizard v-if="imports.wizard" :target="imports.wizard" @close="imports.closeWizard()" @started="workspace.open('imports')" />
+        <ChangePasswordRequired v-if="mustChangePassword" :reset="page.props.auth.user?.passwordResetByAdmin === true" />
     </div>
 </template>

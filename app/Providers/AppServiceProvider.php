@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Enums\Permission;
+use App\Models\ConnectionProfile;
 use App\Models\User;
+use App\Services\Access\ConnectionAccess;
+use App\Services\Access\RolePermissions;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\URL;
@@ -16,7 +19,9 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        //
+        // Scoped, not a singleton: queue workers (and Octane) reset scoped instances between
+        // jobs and requests, so a matrix saved elsewhere is read again from the cache.
+        $this->app->scoped(RolePermissions::class);
     }
 
     public function boot(): void
@@ -44,12 +49,15 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
-     * One Gate ability per Permission case. Inactive users are denied everything.
+     * One Gate ability per Permission case. Inactive users are denied everything. With a
+     * connection argument the ability is checked on that connection (owner or share).
      */
     private function registerGates(): void
     {
         foreach (Permission::cases() as $permission) {
-            Gate::define($permission->value, static fn (User $user): bool => $user->hasPermission($permission));
+            Gate::define($permission->value, fn (User $user, ?ConnectionProfile $connection = null): bool => $connection === null
+                ? $user->hasPermission($permission)
+                : $this->app->make(ConnectionAccess::class)->allows($user, $connection, $permission));
         }
     }
 }

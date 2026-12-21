@@ -21,6 +21,7 @@ enum Permission: string
     case BackupDatabases = 'database.backup';
     case RestoreDatabases = 'database.restore';
     case ManageUsers = 'users.manage';
+    case ViewAuditLog = 'audit.view';
 
     public function label(): string
     {
@@ -35,6 +36,7 @@ enum Permission: string
             self::BackupDatabases => 'Backup databases',
             self::RestoreDatabases => 'Restore databases',
             self::ManageUsers => 'Manage users',
+            self::ViewAuditLog => 'View audit log',
         };
     }
 }

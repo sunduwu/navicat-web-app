@@ -79,7 +79,7 @@ final class TableDataService
             search: $request->search,
         ), $this->connections->queryOptions($perPage, null, true, $config));
 
-        return new TablePage($shape, $result, $request->page, $perPage, $orderBy, ! $user->hasPermission(Permission::ModifyRecords));
+        return new TablePage($shape, $result, $request->page, $perPage, $orderBy, ! $user->can(Permission::ModifyRecords->value, $profile));
     }
 
     /**
@@ -388,7 +388,7 @@ final class TableDataService
             $kind,
             $columns,
             $key,
-            $this->editing($user, $kind, $key, $editor !== null),
+            $this->editing($user, $profile, $kind, $key, $editor !== null),
             is_int($object['rowEstimate'] ?? null) ? $object['rowEstimate'] : null,
         );
     }
@@ -473,9 +473,9 @@ final class TableDataService
     /**
      * @param  list<string>|null  $key
      */
-    private function editing(User $user, string $kind, ?array $key, bool $engineEdits): TableEditing
+    private function editing(User $user, ConnectionProfile $profile, string $kind, ?array $key, bool $engineEdits): TableEditing
     {
-        if (! $user->hasPermission(Permission::ModifyRecords)) {
+        if (! $user->can(Permission::ModifyRecords->value, $profile)) {
             return TableEditing::none('You need the “Modify records” permission to change data.');
         }
 

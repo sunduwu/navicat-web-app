@@ -15,6 +15,9 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     'new-object': 'New Object',
     exports: 'Exports',
     imports: 'Imports',
+    users: 'Users',
+    roles: 'Roles & Permissions',
+    audit: 'Audit Log',
 };
 
 /** Says why a tab should not be closed silently (its unsaved work), or null. */

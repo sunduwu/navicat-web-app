@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, LoaderCircle, TriangleAlert } from 'lucide-vue-next';
+import { ChevronRight, LoaderCircle, Share2, TriangleAlert } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import ExplorerNodeIcon from '@/components/explorer/ExplorerNodeIcon.vue';
 import type { ExplorerNode, ExplorerRow } from '@/types/explorer';
@@ -203,6 +203,7 @@ function onKeydown(event: KeyboardEvent): void {
                 />
             </span>
             <span class="truncate" :class="row.node.muted ? 'opacity-60' : ''" :title="row.node.title">{{ row.node.label }}</span>
+            <Share2 v-if="row.node.shared" data-testid="shared-mark" class="ml-1 size-3 shrink-0 text-fg-muted" aria-label="Shared with you" />
             <span v-if="row.node.detail" class="ml-1 min-w-0 shrink-[100] truncate text-[11px] opacity-60">{{ row.node.detail }}</span>
             <span v-if="row.error" class="ml-auto flex shrink-0 items-center" :title="row.error" :aria-label="`Error: ${row.error}`">
                 <TriangleAlert class="size-3.5 text-danger" />

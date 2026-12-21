@@ -45,10 +45,11 @@ class ExportController extends Controller
     {
         $user = $this->user($request);
         Gate::authorize('use', $connection);
+        Gate::authorize(Permission::ExportData->value, $connection);
         $export = $request->newExport();
 
         if ($export->kind === ExportSourceKind::Query) {
-            Gate::authorize(Permission::ExecuteSql->value);
+            Gate::authorize(Permission::ExecuteSql->value, $connection);
         }
 
         return response()->json(['data' => $this->presenter->export($this->exports->create($user, $connection, $export))], 201);
@@ -61,7 +62,11 @@ class ExportController extends Controller
 
     public function download(Request $request, DataExport $export): BinaryFileResponse
     {
-        $path = $this->exports->download($this->user($request), $export);
+        $user = $this->user($request);
+        // A finished file still needs current access to its connection (Phase 9A).
+        $profile = $export->connectionProfile;
+        abort_if($profile === null || ! $user->can('use', $profile) || ! $user->can(Permission::ExportData->value, $profile), 403);
+        $path = $this->exports->download($user, $export);
         $response = response()->download($path, $export->fileName(), [
             'Content-Type' => $export->mime(),
             'X-Content-Type-Options' => 'nosniff',

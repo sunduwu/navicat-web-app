@@ -2,7 +2,9 @@ import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import QueryResults from '@/components/editor/QueryResults.vue';
+import { useConnectionsStore } from '@/stores/connections';
 import { useExportsStore } from '@/stores/exports';
+import type { ConnectionProfile } from '@/types';
 import type { QueryRun, StatementResult } from '@/types/query';
 
 const permissions = { value: ['sql.execute', 'data.export'] };
@@ -151,6 +153,15 @@ describe('QueryResults', () => {
 
         expect(wrapper.find('[data-testid="export-csv"]').exists()).toBe(false);
         permissions.value = ['sql.execute', 'data.export'];
+    });
+
+    it("hides export when the connection's own permissions lack data.export (a read share without it)", async () => {
+        useConnectionsStore().hydrate([{ id: 4, name: 'Shared', type: 'mysql', access: 'read', permissions: ['structure.view', 'sql.execute'] } as unknown as ConnectionProfile]);
+        const wrapper = mount(QueryResults, { props: { ...props, run: null, connectionId: 4 } });
+
+        await wrapper.setProps({ run: run([statement({ hasResultSet: true, columns: [{ name: 'a', type: null }], rows: [[1]], rowCount: 1 })]) });
+
+        expect(wrapper.find('[data-testid="export-csv"]').exists()).toBe(false);
     });
 
     it('shows a request failure', () => {

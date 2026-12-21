@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Export\ExportRejectedException;
 use App\Exceptions\Import\ImportRejectedException;
+use App\Http\Middleware\EnsurePasswordIsCurrent;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
@@ -98,6 +99,7 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->alias([
             'active' => EnsureUserIsActive::class,
+            'password.current' => EnsurePasswordIsCurrent::class,
         ]);
 
         // SQL is kept byte for byte: editor positions (statement ranges, the cursor) are

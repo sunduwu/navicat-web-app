@@ -11,6 +11,7 @@ use Database\Factories\ConnectionProfileFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
 /**
@@ -140,6 +141,14 @@ class ConnectionProfile extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    /**
+     * @return HasMany<ConnectionShare, $this>
+     */
+    public function shares(): HasMany
+    {
+        return $this->hasMany(ConnectionShare::class);
     }
 
     public function isOwnedBy(User $user): bool

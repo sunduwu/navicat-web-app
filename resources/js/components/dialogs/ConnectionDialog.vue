@@ -352,11 +352,43 @@ function applyError(error: unknown): void {
     }
 }
 
+/**
+ * Phase 9A (also enforced by the server): a saved password is only sent where it was typed
+ * for. Changing the engine, server, port or user name needs it typed again.
+ */
+const PASSWORD_AGAIN = 'Type the password again: the server or user name changed.';
+
+function passwordNeededAgain(): boolean {
+    const profile = editing.value;
+    if (!profile || fileBased.value || !profile.hasPassword || form.password !== '' || form.clearPassword) {
+        return false;
+    }
+
+    return (
+        form.type !== profile.type ||
+        form.host.trim() !== (profile.host ?? '') ||
+        form.port.trim() !== (profile.port === null ? '' : String(profile.port)) ||
+        form.username.trim() !== (profile.username ?? '')
+    );
+}
+
+function refusedForPassword(): boolean {
+    if (!passwordNeededAgain()) {
+        return false;
+    }
+    errors.value = { password: PASSWORD_AGAIN };
+
+    return true;
+}
+
 async function test(): Promise<void> {
-    testing.value = true;
     testResult.value = null;
     errors.value = {};
     generalError.value = null;
+    if (refusedForPassword()) {
+        return;
+    }
+    testing.value = true;
 
     try {
         testResult.value = await connectionsApi.testSettings(payload(true));
@@ -368,9 +400,12 @@ async function test(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-    saving.value = true;
     errors.value = {};
     generalError.value = null;
+    if (refusedForPassword()) {
+        return;
+    }
+    saving.value = true;
 
     try {
         await store.save(payload(false), editing.value?.id ?? null);

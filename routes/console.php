@@ -12,3 +12,4 @@ Artisan::command('inspire', function () {
 
 // The export worker cleans up before each job too; this covers servers with few exports.
 Schedule::command('exports:prune')->hourly();
+Schedule::command('audit:prune')->daily();

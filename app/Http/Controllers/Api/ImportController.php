@@ -49,7 +49,7 @@ class ImportController extends Controller
         Gate::authorize('use', $connection);
         $format = $request->importFormat();
         $target = $request->target();
-        $this->authorizeWrite($format, $format !== ImportFormat::Sql && $target['table'] === null);
+        $this->authorizeWrite($connection, $format, $format !== ImportFormat::Sql && $target['table'] === null);
 
         return response()->json(['data' => $this->presenter->import($this->imports->create($user, $connection, $request->string('name')->toString(), $request->integer('size'), $format, $target))], 201);
     }
@@ -81,9 +81,9 @@ class ImportController extends Controller
     public function start(StartImportRequest $request, DataImport $import): JsonResponse
     {
         $this->user($request);
-        $this->authorizeConnection($import);
+        $profile = $this->authorizeConnection($import);
         $plan = $request->plan();
-        $this->authorizeWrite($import->format, $plan->newTable !== null);
+        $this->authorizeWrite($profile, $import->format, $plan->newTable !== null);
 
         return response()->json(['data' => $this->presenter->import($this->imports->start($import, $plan, $request->boolean('acceptNoRollback')))]);
     }
@@ -125,30 +125,35 @@ class ImportController extends Controller
         return $user;
     }
 
-    private function authorizeConnection(DataImport $import): void
+    private function authorizeConnection(DataImport $import): ConnectionProfile
     {
         $profile = $import->connectionProfile;
         abort_if($profile === null, 409, 'The connection of this import was deleted.');
         Gate::authorize('use', $profile);
+        Gate::authorize(Permission::ImportData->value, $profile);
+
+        return $profile;
     }
 
     /**
      * Rows need records.modify, a new table schema.modify; an SQL file may do anything,
-     * so it needs sql.execute and schema.modify.
+     * so it needs sql.execute and schema.modify. All on the target connection (its share).
      */
-    private function authorizeWrite(ImportFormat $format, bool $newTable): void
+    private function authorizeWrite(ConnectionProfile $connection, ImportFormat $format, bool $newTable): void
     {
+        Gate::authorize(Permission::ImportData->value, $connection);
+
         if ($format === ImportFormat::Sql) {
-            Gate::authorize(Permission::ExecuteSql->value);
-            Gate::authorize(Permission::ModifySchema->value);
+            Gate::authorize(Permission::ExecuteSql->value, $connection);
+            Gate::authorize(Permission::ModifySchema->value, $connection);
 
             return;
         }
 
-        Gate::authorize(Permission::ModifyRecords->value);
+        Gate::authorize(Permission::ModifyRecords->value, $connection);
 
         if ($newTable) {
-            Gate::authorize(Permission::ModifySchema->value);
+            Gate::authorize(Permission::ModifySchema->value, $connection);
         }
     }
 }

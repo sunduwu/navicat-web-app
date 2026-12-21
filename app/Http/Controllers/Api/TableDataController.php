@@ -58,7 +58,7 @@ class TableDataController extends Controller
     public function changes(RowChangesRequest $request, ConnectionProfile $connection): JsonResponse
     {
         $user = $this->user($request, $connection);
-        Gate::authorize(Permission::ModifyRecords->value);
+        Gate::authorize(Permission::ModifyRecords->value, $connection);
 
         $result = $this->data->apply($user, $connection, $request->table(), $request->changes(), $request->dryRun());
 

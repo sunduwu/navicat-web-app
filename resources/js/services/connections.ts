@@ -1,5 +1,5 @@
 import { http, request } from '@/services/http';
-import type { ConnectionProfile, ConnectionSettingsPayload, ConnectionTestResult } from '@/types';
+import type { ConnectionProfile, ConnectionSettingsPayload, ConnectionShare, ConnectionTestResult, ShareCandidate } from '@/types';
 import { routes } from '@/utils/routes';
 
 interface Envelope<T> {
@@ -10,6 +10,17 @@ const unwrap = async <T>(call: () => Promise<{ data: Envelope<T> }>): Promise<T>
 
 /** Client for /api/connections. All database communication happens on the server. */
 export const connectionsApi = {
+    /** Phase 9A: the owner's shares of a connection. */
+    shares: (id: number) => unwrap<ConnectionShare[]>(() => http.get(`${routes.api.connection(id)}/shares`)),
+
+    shareCandidates: (id: number, q: string) => unwrap<ShareCandidate[]>(() => http.get(`${routes.api.connection(id)}/share-candidates`, { params: { q } })),
+
+    share: (id: number, userId: number, access: 'read' | 'write') => unwrap<ConnectionShare>(() => http.put(`${routes.api.connection(id)}/shares/${userId}`, { access })),
+
+    unshare: async (id: number, userId: number): Promise<void> => {
+        await request(() => http.delete(`${routes.api.connection(id)}/shares/${userId}`));
+    },
+
     list: () => unwrap<ConnectionProfile[]>(() => http.get(routes.api.connections())),
 
     create: (payload: ConnectionSettingsPayload) =>

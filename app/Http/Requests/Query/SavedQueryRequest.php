@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Http\Requests\Query;
 
 use App\Data\Database\Editor\EditorLimits;
-use App\Models\ConnectionProfile;
 use App\Models\User;
+use App\Services\Access\ConnectionAccess;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -37,7 +37,7 @@ class SavedQueryRequest extends FormRequest
             'connectionId' => ['nullable', 'integer', function (string $attribute, mixed $value, Closure $fail): void {
                 $user = $this->user();
 
-                if ($user instanceof User && ! ConnectionProfile::query()->whereKey($value)->where('user_id', $user->id)->exists()) {
+                if ($user instanceof User && ! app(ConnectionAccess::class)->accessible($user)->whereKey($value)->exists()) {
                     $fail('The selected connection does not exist.');
                 }
             }],

@@ -8,14 +8,18 @@ use App\Models\ConnectionProfile;
 use Illuminate\Validation\Rule;
 
 /**
- * Create (POST) or replace (PUT) a saved connection profile. Authorization is done by
- * the controller through ConnectionProfilePolicy.
+ * Create (POST) or replace (PUT) a saved connection profile. The controller authorizes
+ * through ConnectionProfilePolicy; an edit is also refused here, before validation, so a
+ * shared user learns nothing from validation messages (Phase 9A).
  */
 class SaveConnectionProfileRequest extends ConnectionSettingsRequest
 {
     public function authorize(): bool
     {
-        return $this->user() !== null;
+        $user = $this->user();
+        $profile = $this->route('connection');
+
+        return $user !== null && (! $profile instanceof ConnectionProfile || $user->can('update', $profile));
     }
 
     /**

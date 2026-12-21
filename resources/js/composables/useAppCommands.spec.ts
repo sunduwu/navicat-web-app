@@ -114,3 +114,44 @@ describe('import commands', () => {
         expect(useWorkspaceStore().activeTab?.kind).toBe('imports');
     });
 });
+
+describe('administration commands (Phase 9A)', () => {
+    beforeEach(() => {
+        setActivePinia(createPinia());
+        connection('connected');
+    });
+
+    const administration = () => useAppCommands().menus.value.find((menu) => menu.id === 'administration');
+
+    it('is hidden from users who may neither manage users nor read the audit log', () => {
+        permissions.value = ['structure.view', 'sql.execute'];
+
+        expect(administration()).toBeUndefined();
+        expect(useAppCommands().commands.userManagement.unavailable).toBe('Requires the “Manage users” permission');
+    });
+
+    it('opens the tabs the user may use, and says why the others are unavailable', () => {
+        permissions.value = ['structure.view', 'audit.view'];
+        const items = (administration()?.items ?? []).filter((entry): entry is MenuActionItem => entry.type === 'item');
+
+        expect(items.map((entry) => entry.id)).toEqual(['users', 'roles', 'audit']);
+        expect(items[0]!.unavailable).toBe('Requires the “Manage users” permission');
+        items[2]!.action?.();
+        expect(useWorkspaceStore().activeTab?.kind).toBe('audit');
+
+        permissions.value = ['users.manage'];
+        useAppCommands().commands.userManagement.run?.();
+        expect(useWorkspaceStore().activeTab?.kind).toBe('users');
+    });
+
+    it('a read share keeps the import wizard closed for its connection', () => {
+        permissions.value = ['data.import', 'records.modify', 'data.export'];
+        useConnectionsStore().hydrate([
+            { id: 4, name: 'Shared', type: 'mariadb', supportsSchemas: false, access: 'read', permissions: ['structure.view', 'data.export'], state: { status: 'connected' } } as unknown as ConnectionProfile,
+        ]);
+        useLayoutStore().explorerSelection = table;
+
+        expect(useAppCommands().commands.importWizard.unavailable).toBe('Requires the “Import data” permission');
+        expect(useAppCommands().commands.exportWizard.unavailable).toBeUndefined();
+    });
+});

@@ -118,7 +118,7 @@ class ObjectController extends Controller
     public function run(RunRoutineRequest $request, ConnectionProfile $connection): JsonResponse
     {
         $user = $this->user($request, $connection);
-        Gate::authorize(Permission::ExecuteSql->value);
+        Gate::authorize(Permission::ExecuteSql->value, $connection);
         $routine = $request->location();
 
         return response()->json(['data' => $this->queries->run($this->objects->run($user, $connection, new ObjectReference(
@@ -143,10 +143,10 @@ class ObjectController extends Controller
     private function editor(Request $request, ConnectionProfile $connection, bool $runsSql): User
     {
         $user = $this->user($request, $connection);
-        Gate::authorize(Permission::ModifySchema->value);
+        Gate::authorize(Permission::ModifySchema->value, $connection);
 
         if ($runsSql) {
-            Gate::authorize(Permission::ExecuteSql->value);
+            Gate::authorize(Permission::ExecuteSql->value, $connection);
         }
 
         return $user;

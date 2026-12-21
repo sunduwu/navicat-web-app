@@ -47,6 +47,9 @@ class HandleInertiaRequests extends Middleware
                     'email' => $user->email,
                     'role' => $user->role->value,
                     'roleLabel' => $user->role->label(),
+                    // Phase 9A: a password typed by an administrator must be changed first.
+                    'mustChangePassword' => $user->must_change_password,
+                    'passwordResetByAdmin' => $user->must_change_password && $user->password_reset_at !== null,
                 ],
                 'permissions' => $user === null ? [] : array_values(array_map(
                     static fn (Permission $permission): string => $permission->value,

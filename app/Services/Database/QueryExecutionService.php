@@ -65,7 +65,8 @@ final class QueryExecutionService
 
         $statements = $this->statements($profile, $request);
         $database = $this->database($user, $profile, $request->database);
-        $readOnly = ! $user->hasPermission(Permission::ModifyRecords) && ! $user->hasPermission(Permission::ModifySchema);
+        // Read-only unless the user may modify on this connection (a read share never may).
+        $readOnly = ! $user->can(Permission::ModifyRecords->value, $profile) && ! $user->can(Permission::ModifySchema->value, $profile);
         $config = $this->configs->fromProfile($profile);
         $driver = $this->connections->connection($config, $profile->type->selectsDatabaseOnConnect() ? $database : null);
         $options = $this->connections->queryOptions($request->maxRows, null, $readOnly, $config);

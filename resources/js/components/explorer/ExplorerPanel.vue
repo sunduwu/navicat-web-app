@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
 import {
+    ArchiveRestore,
     Cable,
+    CalendarClock,
     Copy,
     CopyPlus,
     Eraser,
     FileCode2,
     FileSearch,
+    HardDrive,
     ListCollapse,
     Pencil,
     Plug,
@@ -46,15 +49,18 @@ import { explorerApi } from '@/services/explorer';
 import { objectApi } from '@/services/objects';
 import { ApiError } from '@/services/http';
 import { useConnectionsStore } from '@/stores/connections';
+import { useBackupsStore } from '@/stores/backups';
 import { useExportsStore } from '@/stores/exports';
 import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
+import { useWorkspaceStore } from '@/stores/workspace';
 import type { ConnectionProfile, DatabaseEngine, EngineFeature } from '@/types';
 import type { ExplorerLocation, ExplorerNode, SearchHit } from '@/types/explorer';
 import type { MenuEntry } from '@/types/menu';
 import type { MaintenanceAction, ObjectAction, ObjectEditorInfo, ObjectLocation } from '@/types/objects';
 import type { TableActionKind } from '@/types/schema';
+import { BACKUP_HINT, backupHint } from '@/utils/backups';
 import { closedFeatureHint } from '@/utils/engines';
 import {
     connectionNodeId,
@@ -82,6 +88,8 @@ const messages = useMessagesStore();
 const store = useConnectionsStore();
 const exports = useExportsStore();
 const imports = useImportsStore();
+const backups = useBackupsStore();
+const workspace = useWorkspaceStore();
 const contextMenu = useContextMenu();
 const { commands, item } = useAppCommands();
 const { openStructure, openData, openObject, openNewTable, openDefinition, openNewObject } = useObjectTabs();
@@ -238,6 +246,38 @@ function importItems(node: ExplorerNode): MenuEntry[] {
         permissions: permissionsOn(ownerOf(node)?.id),
         open: imports.openWizard,
     });
+}
+
+/** Phase 9B: "Backup…", a schedule and the Backups tab, on a database (or schema) node. */
+function backupItems(node: ExplorerNode): MenuEntry[] {
+    const location = node.location;
+    const profile = ownerOf(node);
+
+    if ((node.kind !== 'database' && node.kind !== 'schema') || !location?.database || !profile) {
+        return [];
+    }
+
+    const target = { connectionId: profile.id, database: location.database, schema: profile.supportsSchemas ? (location.schema ?? null) : null };
+    const unavailable = !canOn(profile.id, 'database.backup')
+        ? page.props.auth.permissions.includes('database.backup')
+            ? 'Only the connection’s owner may back it up'
+            : BACKUP_HINT
+        : (backupHint(profile.type, props.engines) ?? undefined);
+    const canSee = page.props.auth.permissions.includes('database.backup') || page.props.auth.permissions.includes('database.restore');
+
+    return [
+        { type: 'separator' },
+        { type: 'item', id: 'node-backup', label: 'Backup…', icon: HardDrive, unavailable, action: () => backups.openDialog(target) },
+        { type: 'item', id: 'node-backup-schedule', label: 'Backup Schedule…', icon: CalendarClock, unavailable, action: () => backups.openSchedule({ ...target, schedule: null }) },
+        {
+            type: 'item',
+            id: 'node-backups',
+            label: 'Backups',
+            icon: ArchiveRestore,
+            unavailable: canSee ? undefined : BACKUP_HINT,
+            action: () => workspace.open('backups'),
+        },
+    ];
 }
 
 /** "New Query" on a node: a query tab on its connection, in its database. */
@@ -533,6 +573,7 @@ function nodeMenu(node: ExplorerNode): MenuEntry[] {
             : []),
         ...exportItems(node),
         ...importItems(node),
+        ...backupItems(node),
         ...(node.kind === 'object-group'
             ? []
             : [{ type: 'item', id: 'node-copy', label: 'Copy Name', icon: Copy, action: () => void copyName(node) } as MenuEntry]),

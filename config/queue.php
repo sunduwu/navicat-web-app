@@ -51,7 +51,9 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => 'exports',
-            'retry_after' => max((int) env('DB_CONNECTIONS_EXPORT_TIMEOUT', 3600), (int) env('DB_CONNECTIONS_IMPORT_TIMEOUT', 3600)) + 600,
+            // Longer than any job may run, or the queue would start it again meanwhile. A
+            // restore into the original database takes its safety backup first: twice.
+            'retry_after' => max((int) env('DB_CONNECTIONS_EXPORT_TIMEOUT', 3600), (int) env('DB_CONNECTIONS_IMPORT_TIMEOUT', 3600), 2 * (int) env('BACKUP_TIMEOUT', 7200)) + 600,
             'after_commit' => true,
         ],
 

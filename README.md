@@ -2,7 +2,7 @@
 
 A browser-based database management workspace inspired by Navicat. See `CLAUDE.md` for the full product vision and roadmap.
 
-**Status:** Phases 1 (Foundation) to 8 (Advanced engines) are complete: 8A (SQL Server and SSL certificates), 8B (CockroachDB and SSH tunnels) and 8C (Oracle core, untested on a real server). Phase 9 (Administration) is in progress: 9A (users, permissions, sharing, audit log) is done; 9B (backup and restore) and 9C (monitoring) follow.
+**Status:** Phases 1 (Foundation) to 8 (Advanced engines) are complete: 8A (SQL Server and SSL certificates), 8B (CockroachDB and SSH tunnels) and 8C (Oracle core, untested on a real server). Phase 9 (Administration) is in progress: 9A (users, permissions, sharing, audit log) and 9B (backup and restore) are done; 9C (monitoring) follows.
 
 - Phase 2 adds MySQL, MariaDB, PostgreSQL and SQLite drivers, encrypted connection profiles, and the connection API and UI. See [docs/phase-2-database-connectivity.md](docs/phase-2-database-connectivity.md) for the architecture, API, security controls and tests.
 - Phase 3 adds the lazily loaded database explorer (databases, schemas, tables, views, procedures, functions, triggers) with a metadata cache and database-wide object search, a Structure tab for columns, indexes and foreign keys, and a Definition tab for routine and trigger source. See [docs/phase-3-database-explorer.md](docs/phase-3-database-explorer.md).
@@ -16,6 +16,7 @@ A browser-based database management workspace inspired by Navicat. See `CLAUDE.m
 - Phase 8C adds Oracle Database (12.2 or later) through `pdo_oci` and the Oracle Instant Client: connections by service name or SID, the explorer, the SQL editor with Oracle's COMMIT model, and the data tab with record editing. The table designer, object editor, export and import are not available for Oracle yet. Built without an Oracle server: it is marked untested on a real server, and its integration tests are ready but skipped. See [docs/phase-8c-oracle.md](docs/phase-8c-oracle.md).
 - Phase 7B adds imports: CSV, TXT, JSON, XML and Excel files into an existing or a new table (column mapping, preview, duplicates, bad rows reported or skipped, rejected rows to download), and SQL files run statement by statement. The same worker reads and imports them: see [docs/phase-7b-import.md](docs/phase-7b-import.md).
 - Phase 9A adds administration. Administrators manage users in the app (create, edit, deactivate, reset passwords), with no escalation beyond their own permissions. The Super Administrator edits the permissions of each role. Owners share connections read-only or read-write with chosen users, who never see the credentials. Sensitive operations go to a database audit log that the app shows, with retention. See [docs/phase-9a-users-access.md](docs/phase-9a-users-access.md).
+- Phase 9B adds backup and restore with each engine's own tools (`mysqldump`/`mysql`, `pg_dump`/`pg_restore`; built in for SQLite and CockroachDB). Backups of a whole database or chosen tables are kept on the server with their history, downloaded, and restored into a new database or over the original after a safety backup and a typed confirmation. Daily or weekly schedules keep the last N backups or those younger than X days. Tools run without a shell and without passwords on the command line, and a disk guard keeps backups from filling the server. See [docs/phase-9b-backup-restore.md](docs/phase-9b-backup-restore.md).
 - Verification is still incomplete: MySQL has only been tested against MariaDB 10.1 (no MySQL 8 server is available); PostgreSQL and SQLite are tested against real servers.
 
 ## Stack
@@ -38,7 +39,7 @@ php artisan migrate
 php artisan db:seed           # creates admin@dbstudio.test (local only)
 npm run build                 # or: npm run dev (HMR)
 php artisan serve
-php artisan queue:work exports --queue=exports --tries=1 --timeout=0   # in a second terminal: runs exports and imports
+php artisan queue:work exports --queue=exports,backups --tries=1 --timeout=0   # in a second terminal: runs exports, imports, backups and restores
 ```
 
 `composer install` needs PHP's `zip` extension. Where `php.ini` does not load it, use `php -d extension=zip` as described in [docs/phase-7a-export.md](docs/phase-7a-export.md#starting-the-worker).

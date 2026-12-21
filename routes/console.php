@@ -13,3 +13,6 @@ Artisan::command('inspire', function () {
 // The export worker cleans up before each job too; this covers servers with few exports.
 Schedule::command('exports:prune')->hourly();
 Schedule::command('audit:prune')->daily();
+// Phase 9B: backup schedules (queued for the worker) and backup retention.
+Schedule::command('backups:run-due')->everyMinute()->withoutOverlapping();
+Schedule::command('backups:prune')->daily();

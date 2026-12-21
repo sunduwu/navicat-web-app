@@ -2,10 +2,13 @@
 
 declare(strict_types=1);
 
+use App\Enums\Permission;
 use App\Http\Controllers\Api\Admin\AuditLogController;
 use App\Http\Controllers\Api\Admin\RolePermissionController;
 use App\Http\Controllers\Api\Admin\UserConnectionController;
 use App\Http\Controllers\Api\Admin\UserController;
+use App\Http\Controllers\Api\BackupController;
+use App\Http\Controllers\Api\BackupScheduleController;
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
 use App\Http\Controllers\Api\ConnectionShareController;
@@ -15,10 +18,14 @@ use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\ObjectController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\QueryHistoryController;
+use App\Http\Controllers\Api\RestoreController;
 use App\Http\Controllers\Api\SavedQueryController;
 use App\Http\Controllers\Api\SchemaController;
 use App\Http\Controllers\Api\TableDataController;
+use App\Models\BackupSchedule;
 use App\Models\ConnectionProfile;
+use App\Models\DatabaseBackup;
+use App\Models\DatabaseRestore;
 use App\Models\DataExport;
 use App\Models\DataImport;
 use App\Models\QueryHistoryEntry;
@@ -69,6 +76,22 @@ Route::bind('import', static fn (string $value): DataImport => DataImport::query
     ->whereKey($value)
     ->where('user_id', Auth::id())
     ->firstOrFail());
+
+// Phase 9B: a backup the user may see (BackupAccess), their own restores, and schedules
+// of connections they may back up. Anything else is 404.
+Route::bind('backup', static fn (string $value): DatabaseBackup => BackupController::visible($value));
+
+Route::bind('restore', static fn (string $value): DatabaseRestore => DatabaseRestore::query()
+    ->whereKey($value)
+    ->where('created_by', Auth::id())
+    ->firstOrFail());
+
+Route::bind('backupSchedule', static function (string $value): BackupSchedule {
+    $schedule = BackupSchedule::query()->whereKey(ctype_digit($value) ? (int) $value : 0)->firstOrFail();
+    abort_unless(Auth::user()?->can(Permission::BackupDatabases->value, $schedule->connectionProfile) === true, 404);
+
+    return $schedule;
+});
 
 Route::middleware(['auth', 'auth.session', 'active', 'password.current'])->name('api.')->group(function (): void {
     // Phase 9A: administration. Escalation rules are enforced by App\Services\Access\UserAdministration.
@@ -165,6 +188,10 @@ Route::middleware(['auth', 'auth.session', 'active', 'password.current'])->name(
         // Background export of a table, chosen rows, several tables or a query result.
         Route::post('exports', [ExportController::class, 'store'])->middleware('throttle:exports')->name('exports.store');
 
+        // Phase 9B: a backup of one database, and the connection's backup schedules.
+        Route::post('backups', [BackupController::class, 'store'])->middleware('throttle:backups')->name('backups.store');
+        Route::post('backup-schedules', [BackupScheduleController::class, 'store'])->middleware('throttle:backups')->name('backup-schedules.store');
+
         // Import of a file: begun here, uploaded and run through /imports/{import}.
         Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:imports')->name('imports.store');
 
@@ -180,6 +207,22 @@ Route::middleware(['auth', 'auth.session', 'active', 'password.current'])->name(
             Route::get('search', [ExplorerController::class, 'search'])->middleware('throttle:database-search')->name('search');
             Route::post('refresh', [ExplorerController::class, 'refresh'])->name('refresh');
         });
+    });
+
+    // Phase 9B: backups kept on the server; files only leave through "download".
+    Route::get('backups', [BackupController::class, 'index'])->name('backups.index');
+    Route::prefix('backups/{backup}')->whereUuid('backup')->group(function (): void {
+        Route::post('cancel', [BackupController::class, 'cancel'])->middleware('throttle:60,1')->name('backups.cancel');
+        Route::get('download', [BackupController::class, 'download'])->middleware('throttle:60,1')->name('backups.download');
+        Route::delete('/', [BackupController::class, 'destroy'])->middleware('throttle:60,1')->name('backups.destroy');
+        Route::post('restore', [RestoreController::class, 'store'])->middleware('throttle:backups')->name('backups.restore');
+    });
+    Route::get('restores', [RestoreController::class, 'index'])->name('restores.index');
+    Route::post('restores/{restore}/cancel', [RestoreController::class, 'cancel'])->whereUuid('restore')->middleware('throttle:60,1')->name('restores.cancel');
+    Route::get('backup-schedules', [BackupScheduleController::class, 'index'])->name('backup-schedules.index');
+    Route::prefix('backup-schedules/{backupSchedule}')->whereNumber('backupSchedule')->middleware('throttle:backups')->group(function (): void {
+        Route::put('/', [BackupScheduleController::class, 'update'])->name('backup-schedules.update');
+        Route::delete('/', [BackupScheduleController::class, 'destroy'])->name('backup-schedules.destroy');
     });
 
     // The user's own exports; files are only ever sent through "download".

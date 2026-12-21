@@ -9,6 +9,7 @@ use App\Contracts\Database\DatabaseDriverInterface;
 use App\Contracts\System\ExtensionInspector;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
+use App\Data\Database\Connection\DatabaseEndpoint;
 use App\Data\Database\Connection\TunnelEndpoint;
 use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Query\QueryOptions;
@@ -137,6 +138,36 @@ final class DatabaseConnectionManager
      *
      * @throws DatabaseDriverException
      */
+    /**
+     * Where an engine tool (mysqldump, pg_dump, …) connects for this profile (Phase 9B):
+     * the same checks as connection() (driver, policy, resolved address, SSH policy), and
+     * a tunnel of its own when the profile uses SSH. Not for file-based engines.
+     *
+     * @throws DatabaseDriverException
+     */
+    public function endpoint(ConnectionConfig $config): DatabaseEndpoint
+    {
+        if ($config->type->isFileBased()) {
+            throw new ConnectionFailedException('A file database has no network address.');
+        }
+
+        try {
+            $prepared = $this->prepare($config);
+
+            if ($prepared->ssh === null) {
+                return new DatabaseEndpoint((string) $prepared->connectHost(), (int) $prepared->effectivePort(), $prepared);
+            }
+
+            $tunnel = $this->openTunnel($prepared);
+        } catch (Throwable $exception) {
+            throw $this->toSafeException($exception, $config);
+        }
+
+        return new DatabaseEndpoint('127.0.0.1', $tunnel->localPort(), $prepared, static function () use ($tunnel): void {
+            $tunnel->stop();
+        });
+    }
+
     public function connection(ConnectionConfig $config, ?string $database = null): DatabaseDriverInterface
     {
         if ($database !== null) {

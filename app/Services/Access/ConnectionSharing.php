@@ -6,6 +6,7 @@ namespace App\Services\Access;
 
 use App\Enums\ConnectionAccessLevel;
 use App\Enums\Permission;
+use App\Models\BackupSchedule;
 use App\Models\ConnectionProfile;
 use App\Models\ConnectionShare;
 use App\Models\User;
@@ -112,6 +113,8 @@ final class ConnectionSharing
         DB::transaction(function () use ($profile, $to): void {
             ConnectionShare::query()->where('connection_profile_id', $profile->id)->where('user_id', $to->id)->delete();
             $profile->forceFill(['user_id' => $to->id])->save();
+            // Phase 9B: the connection's backup schedules run as its owner from now on.
+            BackupSchedule::query()->where('connection_profile_id', $profile->id)->update(['created_by' => $to->id]);
         });
 
         $this->registry->markDisconnected($previousOwner, $profile->id);

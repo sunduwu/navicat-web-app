@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace App\Services\Export;
 
 use App\Contracts\System\ExtensionInspector;
+use App\Enums\Backup\BackupStatus;
+use App\Enums\Backup\RestoreStatus;
 use App\Enums\ExportStatus;
 use App\Enums\ImportStatus;
+use App\Models\DatabaseBackup;
+use App\Models\DatabaseRestore;
 use App\Models\DataExport;
 use App\Models\DataImport;
 use Illuminate\Contracts\Cache\Repository;
@@ -52,7 +56,10 @@ final readonly class ExportWorkerMonitor
                 $last !== null && now()->getTimestamp() - $last['at'] <= self::ONLINE_SECONDS => 'online',
                 // It does not look for jobs while it works on one.
                 DataExport::query()->where('status', ExportStatus::Running)->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists(),
-                DataImport::query()->whereIn('status', [ImportStatus::Running, ImportStatus::Inspecting])->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists() => 'busy',
+                DataImport::query()->whereIn('status', [ImportStatus::Running, ImportStatus::Inspecting])->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists(),
+                // Phase 9B: backups and restores run in the same worker.
+                DatabaseBackup::query()->where('status', BackupStatus::Running->value)->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists(),
+                DatabaseRestore::query()->where('status', RestoreStatus::Running->value)->where('heartbeat_at', '>', now()->subSeconds(self::SILENT_SECONDS))->exists() => 'busy',
                 default => 'offline',
             },
             'extensions' => $last['extensions'] ?? [],

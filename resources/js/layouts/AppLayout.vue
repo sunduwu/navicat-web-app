@@ -2,6 +2,9 @@
 import { router, usePage } from '@inertiajs/vue3';
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import ChangePasswordRequired from '@/components/dialogs/ChangePasswordRequired.vue';
+import BackupDialog from '@/components/backup/BackupDialog.vue';
+import RestoreDialog from '@/components/backup/RestoreDialog.vue';
+import ScheduleDialog from '@/components/backup/ScheduleDialog.vue';
 import ExportDialog from '@/components/export/ExportDialog.vue';
 import ImportWizard from '@/components/import/ImportWizard.vue';
 import MainToolbar from '@/components/layout/MainToolbar.vue';
@@ -12,6 +15,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue';
 import { SHORTCUTS, useAppCommands } from '@/composables/useAppCommands';
 import { useResizable } from '@/composables/useResizable';
 import { useShortcuts } from '@/composables/useShortcuts';
+import { useBackupsStore } from '@/stores/backups';
 import { useExportsStore } from '@/stores/exports';
 import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
@@ -26,6 +30,7 @@ const messages = useMessagesStore();
 const workspace = useWorkspaceStore();
 const exports = useExportsStore();
 const imports = useImportsStore();
+const backups = useBackupsStore();
 const { commands } = useAppCommands();
 
 const sidebar = useResizable({ storageKey: 'dbstudio.sidebar.width', initial: 280, min: 200, max: 640 });
@@ -85,6 +90,11 @@ onMounted(() => {
         imports.startWatching();
     }
 
+    const permissions = page.props.auth.permissions;
+    if ((permissions.includes('database.backup') || permissions.includes('database.restore')) && !mustChangePassword.value) {
+        backups.startWatching();
+    }
+
     removeExceptionListener = router.on('httpException', (event) => {
         messages.push('error', `Request failed with HTTP ${event.detail.response.status}.`);
     });
@@ -96,6 +106,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     exports.stopWatching();
+    backups.stopWatching();
     imports.stopWatching();
     removeExceptionListener?.();
     removeNetworkErrorListener?.();
@@ -173,6 +184,9 @@ function onHandleKeydown(event: KeyboardEvent, resizer: typeof sidebar, axis: 'x
         <StatusBar />
         <ContextMenu />
         <ExportDialog v-if="exports.dialog" :target="exports.dialog" @close="exports.closeDialog()" />
+        <BackupDialog v-if="backups.dialog" :target="backups.dialog" @close="backups.closeDialog()" />
+        <RestoreDialog v-if="backups.restoreDialog" :backup="backups.restoreDialog" @close="backups.closeRestore()" />
+        <ScheduleDialog v-if="backups.scheduleDialog" :target="backups.scheduleDialog" @close="backups.closeSchedule()" />
         <ImportWizard v-if="imports.wizard" :target="imports.wizard" @close="imports.closeWizard()" @started="workspace.open('imports')" />
         <ChangePasswordRequired v-if="mustChangePassword" :reset="page.props.auth.user?.passwordResetByAdmin === true" />
     </div>

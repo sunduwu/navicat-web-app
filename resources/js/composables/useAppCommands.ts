@@ -31,12 +31,16 @@ import { computed, type Component } from 'vue';
 import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useTheme } from '@/composables/useTheme';
 import { useConnectionsStore } from '@/stores/connections';
+import { useBackupsStore } from '@/stores/backups';
 import { useExportsStore } from '@/stores/exports';
 import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
 import { useWorkspaceStore } from '@/stores/workspace';
+import type { DatabaseEngine } from '@/types';
+import type { BackupTarget } from '@/types/backups';
 import type { MenuActionItem, MenuDefinition } from '@/types/menu';
 import type { ExportTarget } from '@/types/exports';
+import { BACKUP_HINT, RESTORE_HINT, backupHint } from '@/utils/backups';
 import { EXPORT_HINT, exportTarget } from '@/utils/exportMenus';
 import { importHint, importTargets } from '@/utils/importMenus';
 import { routes } from '@/utils/routes';
@@ -77,8 +81,6 @@ export const EDITOR_SHORTCUTS: { label: string; shortcut: string }[] = [
     { label: 'Suggestions', shortcut: 'Ctrl+Space' },
 ];
 
-const phase = (n: number): string => `Available in Phase ${n}`;
-
 /** New objects need a database or schema, which only the explorer's menus know. */
 const FROM_EXPLORER = 'Right-click a database or schema in the explorer to create one';
 
@@ -101,6 +103,9 @@ export function useAppCommands() {
     const canImport = permissions.includes('data.import');
     const canManageUsers = permissions.includes('users.manage');
     const canViewAudit = permissions.includes('audit.view');
+    const canBackup = permissions.includes('database.backup');
+    const canRestore = permissions.includes('database.restore');
+    const backups = useBackupsStore();
     const { openQuery } = useQueryTabs();
 
     /** A connection's effective permissions (Phase 9A), else the account's. */
@@ -125,6 +130,33 @@ export function useAppCommands() {
 
         return profile?.state.status === 'connected' ? (importTargets(node, profile.supportsSchemas)[0] ?? null) : null;
     });
+
+    /** The database of the explorer's selection, while its connection is open. */
+    const backupTarget = computed<BackupTarget | null>(() => {
+        const location = layout.explorerSelection?.location;
+        const profile = location ? connections.byId(location.connectionId) : undefined;
+
+        return profile?.state.status === 'connected' && location?.database !== undefined
+            ? { connectionId: profile.id, database: location.database, schema: profile.supportsSchemas ? (location.schema ?? null) : null }
+            : null;
+    });
+
+    /** Why the selection cannot be backed up: the permission, the selection, the engine, then the connection's own rules. */
+    function backupUnavailable(target: BackupTarget | null): string | undefined {
+        if (!canBackup) {
+            return BACKUP_HINT;
+        }
+        if (target === null) {
+            return 'Select a database of an open connection in the explorer first';
+        }
+
+        const hint = backupHint(connections.byId(target.connectionId)?.type, (page.props as { engines?: DatabaseEngine[] }).engines ?? []);
+        if (hint !== null) {
+            return hint;
+        }
+
+        return permissionsOn(target.connectionId).includes('database.backup') ? undefined : 'Only the connection’s owner may back it up';
+    }
 
     /** A new query tab on the connection and database of the active tab, if it has one. */
     function newQuery(): void {
@@ -207,8 +239,31 @@ export function useAppCommands() {
             unavailable: canImport ? undefined : importHint('table', []),
             run: canImport ? () => workspace.open('imports') : undefined,
         } as AppCommand,
-        backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },
-        restore: { id: 'restore', label: 'Restore…', icon: ArchiveRestore, unavailable: phase(9) },
+        // Phase 9B: a backup of the database selected in the explorer; restores start from the Backups tab.
+        backup: {
+            id: 'backup',
+            label: 'Backup…',
+            icon: HardDrive,
+            /** A getter: it depends on what is selected in the explorer. */
+            get unavailable(): string | undefined {
+                return backupUnavailable(backupTarget.value);
+            },
+            run: () => backupTarget.value && backups.openDialog(backupTarget.value),
+        } as AppCommand,
+        restore: {
+            id: 'restore',
+            label: 'Restore…',
+            icon: ArchiveRestore,
+            unavailable: canRestore ? undefined : RESTORE_HINT,
+            run: canRestore ? () => workspace.open('backups') : undefined,
+        } as AppCommand,
+        openBackups: {
+            id: 'open-backups',
+            label: 'Backups',
+            icon: HardDrive,
+            unavailable: canBackup || canRestore ? undefined : BACKUP_HINT,
+            run: canBackup || canRestore ? () => workspace.open('backups') : undefined,
+        } as AppCommand,
         // Phase 9A: administration tabs.
         userManagement: {
             id: 'users',
@@ -374,6 +429,7 @@ export function useAppCommands() {
                 { type: 'separator' },
                 item(commands.backup),
                 item(commands.restore),
+                item(commands.openBackups),
             ],
         },
         // Phase 9A: shown to users who may manage users or read the audit log.

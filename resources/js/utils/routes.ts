@@ -12,6 +12,7 @@ export const routes = {
     /** A link the browser follows itself, so the file is never held in memory. */
     exportDownload: (id: string) => `/api/exports/${encodeURIComponent(id)}/download`,
     importRejected: (id: string) => `/api/imports/${encodeURIComponent(id)}/rejected`,
+    backupDownload: (id: string) => `/api/backups/${encodeURIComponent(id)}/download`,
 
     /** Relative to the API client's base URL (/api). */
     api: {
@@ -51,5 +52,15 @@ export const routes = {
         inspectImport: (id: string) => `/imports/${encodeURIComponent(id)}/inspect`,
         startImport: (id: string) => `/imports/${encodeURIComponent(id)}/start`,
         cancelImport: (id: string) => `/imports/${encodeURIComponent(id)}/cancel`,
+        createBackup: (id: number) => `/connections/${encodeURIComponent(String(id))}/backups`,
+        backups: () => '/backups',
+        backup: (id: string) => `/backups/${encodeURIComponent(id)}`,
+        cancelBackup: (id: string) => `/backups/${encodeURIComponent(id)}/cancel`,
+        restoreBackup: (id: string) => `/backups/${encodeURIComponent(id)}/restore`,
+        restores: () => '/restores',
+        cancelRestore: (id: string) => `/restores/${encodeURIComponent(id)}/cancel`,
+        createBackupSchedule: (id: number) => `/connections/${encodeURIComponent(String(id))}/backup-schedules`,
+        backupSchedules: () => '/backup-schedules',
+        backupSchedule: (id: number) => `/backup-schedules/${encodeURIComponent(String(id))}`,
     },
 } as const;

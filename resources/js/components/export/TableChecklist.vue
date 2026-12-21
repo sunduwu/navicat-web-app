@@ -7,7 +7,15 @@ import type { ObjectMeta } from '@/types/explorer';
 import { formatRowEstimate } from '@/utils/explorerNodes';
 
 /** The tables and views of a database or schema to export. Tables are chosen at first, views not. */
-const props = defineProps<{ connectionId: number; database: string; schema: string | null }>();
+const props = defineProps<{
+    connectionId: number;
+    database: string;
+    schema: string | null;
+    /** Backups (Phase 9B): tables only, no views. */
+    tablesOnly?: boolean;
+    /** Keep the names already chosen (editing a backup schedule) instead of choosing every table. */
+    keepChosen?: boolean;
+}>();
 
 /** The chosen names, in the order of the list. */
 const selected = defineModel<string[]>({ required: true });
@@ -42,8 +50,9 @@ function setShown(on: boolean): void {
 
 onMounted(async () => {
     try {
-        objects.value = await explorerApi.objects(props.connectionId, props.database, props.schema);
-        choose(new Set(objects.value.filter((object) => object.kind === 'table').map((object) => object.name)));
+        const found = await explorerApi.objects(props.connectionId, props.database, props.schema);
+        objects.value = props.tablesOnly ? found.filter((object) => object.kind === 'table') : found;
+        choose(props.keepChosen ? new Set(selected.value) : new Set(objects.value.filter((object) => object.kind === 'table').map((object) => object.name)));
     } catch (caught) {
         error.value = caught instanceof ApiError ? caught.message : 'Could not read the tables.';
     }

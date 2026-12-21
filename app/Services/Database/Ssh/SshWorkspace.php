@@ -81,7 +81,7 @@ final class SshWorkspace
      * Windows OpenSSH refuses a key that other accounts can read, and file modes do not
      * apply there: the ACL is reduced to the account running this application.
      */
-    private static function restrictToOwner(string $path): void
+    public static function restrictToOwner(string $path): void
     {
         if (PHP_OS_FAMILY !== 'Windows') {
             return;

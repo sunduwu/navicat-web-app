@@ -1,6 +1,6 @@
 # Phase 8C: Oracle Database driver (core) — design
 
-Status: draft, 2026-12-21. Branch `phase8c-oracle` (from main f9bf46b).
+Status: approved by the user, 2026-12-21. Branch `phase8c-oracle` (from main f9bf46b).
 
 ## Intent
 

@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppCommands } from '@/composables/useAppCommands';
 import { useConnectionsStore } from '@/stores/connections';
+import { useBackupsStore } from '@/stores/backups';
 import { useExportsStore } from '@/stores/exports';
 import { useImportsStore } from '@/stores/imports';
 import { useLayoutStore } from '@/stores/layout';
@@ -11,10 +12,11 @@ import type { ExplorerNode } from '@/types/explorer';
 import type { MenuActionItem } from '@/types/menu';
 
 const permissions = { value: ['data.export'] };
+const engines = { value: [] as unknown[] };
 
 vi.mock('@inertiajs/vue3', () => ({
     router: { post: vi.fn() },
-    usePage: () => ({ props: { auth: { permissions: permissions.value } } }),
+    usePage: () => ({ props: { auth: { permissions: permissions.value }, engines: engines.value } }),
 }));
 vi.mock('@/services/imports', () => ({
     importsApi: { list: vi.fn(async () => ({ data: [], worker: { status: 'online', extensions: [] } })), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
@@ -153,5 +155,50 @@ describe('administration commands (Phase 9A)', () => {
 
         expect(useAppCommands().commands.importWizard.unavailable).toBe('Requires the “Import data” permission');
         expect(useAppCommands().commands.exportWizard.unavailable).toBeUndefined();
+    });
+});
+
+describe('backup commands', () => {
+    const database = (connectionId: number): ExplorerNode => ({ id: 'd', label: 'shop', kind: 'database', expandable: true, location: { connectionId, database: 'shop' } });
+    const engine = (type: string, backup: { available: boolean; reason: string | null }) => ({ type, label: type, backup: { ...backup, tools: [] } });
+
+    beforeEach(() => {
+        setActivePinia(createPinia());
+        permissions.value = ['database.backup', 'database.restore'];
+        engines.value = [
+            engine('sqlsrv', { available: false, reason: 'SQL Server backups are written by the server itself and are not available in DB Studio.' }),
+            engine('pgsql', { available: true, reason: null }),
+        ];
+        useConnectionsStore().hydrate([
+            { id: 8, name: 'Sql', type: 'sqlsrv', supportsSchemas: true, permissions: ['database.backup'], state: { status: 'connected' } },
+            { id: 9, name: 'Pg', type: 'pgsql', supportsSchemas: true, permissions: ['database.backup', 'database.restore'], state: { status: 'connected' } },
+            { id: 10, name: 'Shared', type: 'pgsql', supportsSchemas: true, permissions: ['sql.execute'], state: { status: 'connected' } },
+        ] as unknown as ConnectionProfile[]);
+    });
+
+    it('Backup is disabled with the engine reason, and opens the dialog for an owner on PostgreSQL', () => {
+        expect(useAppCommands().commands.backup.unavailable).toContain('Select a database');
+
+        useLayoutStore().explorerSelection = database(8);
+        expect(useAppCommands().commands.backup.unavailable).toBe('SQL Server backups are written by the server itself and are not available in DB Studio.');
+
+        useLayoutStore().explorerSelection = database(10);
+        expect(useAppCommands().commands.backup.unavailable).toContain('owner');
+
+        useLayoutStore().explorerSelection = database(9);
+        const { commands } = useAppCommands();
+        expect(commands.backup.unavailable).toBeUndefined();
+        commands.backup.run?.();
+        expect(useBackupsStore().dialog).toEqual({ connectionId: 9, database: 'shop', schema: null });
+    });
+
+    it('Restore opens the Backups tab, and both need their permission', () => {
+        useAppCommands().commands.restore.run?.();
+        expect(useWorkspaceStore().activeTab?.kind).toBe('backups');
+
+        permissions.value = [];
+        const { commands } = useAppCommands();
+        expect(commands.backup.unavailable).toBe('Requires the “Backup databases” permission');
+        expect(commands.restore.unavailable).toBe('Requires the “Restore databases” permission');
     });
 });

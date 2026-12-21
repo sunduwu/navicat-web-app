@@ -1,4 +1,5 @@
 import type { ExplorerObjectType } from '@/types/explorer';
+import type { EngineBackup } from '@/types/backups';
 
 /**
  * Shared server ↔ client contracts. Keep in sync with HandleInertiaRequests::share()
@@ -99,6 +100,8 @@ export interface DatabaseEngine {
     verified: boolean;
     /** Features this engine does not have yet (Oracle: core only). Absent means none. */
     closedFeatures?: EngineFeature[];
+    /** Phase 9B: whether backups can be made, and the tools found on the server. */
+    backup?: EngineBackup;
 }
 
 export type EngineFeature = 'designer' | 'objectEditor' | 'export' | 'import';

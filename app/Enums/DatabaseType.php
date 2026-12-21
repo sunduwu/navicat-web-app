@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Enums;
 
+use App\Enums\Backup\BackupTool;
+
 /**
  * Database engines the platform targets (CLAUDE.md §3).
  *
@@ -177,6 +179,39 @@ enum DatabaseType: string
     public function closedFeatures(): array
     {
         return $this === self::Oracle ? ['designer', 'objectEditor', 'export', 'import'] : [];
+    }
+
+    /**
+     * Whether DB Studio can back this engine up (Phase 9B). SQL Server writes its backups
+     * on the database server's own disk; Oracle needs Data Pump on the server.
+     */
+    public function supportsBackup(): bool
+    {
+        return $this !== self::SQLServer && $this !== self::Oracle;
+    }
+
+    public function backupUnavailableReason(): ?string
+    {
+        return match ($this) {
+            self::SQLServer => 'SQL Server backups are written by the server itself and are not available in DB Studio.',
+            self::Oracle => 'Oracle backups need Data Pump on the server and are not available in DB Studio.',
+            default => null,
+        };
+    }
+
+    /**
+     * The tools a backup and restore of this engine run, backup tool first. SQLite and
+     * CockroachDB backups are built in.
+     *
+     * @return list<BackupTool>
+     */
+    public function backupTools(): array
+    {
+        return match ($this) {
+            self::MySQL, self::MariaDB => [BackupTool::MySqlDump, BackupTool::MySql],
+            self::PostgreSQL => [BackupTool::PgDump, BackupTool::PgRestore],
+            default => [],
+        };
     }
 
     public function databaseBoundConnections(): bool

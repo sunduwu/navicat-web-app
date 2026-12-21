@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-vue-next';
 import { ref } from 'vue';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { DatabaseEngine } from '@/types';
+import { toolVersion } from '@/utils/backups';
 import { engineStatus } from '@/utils/engines';
 
 defineProps<{
@@ -10,6 +11,21 @@ defineProps<{
 }>();
 
 const workspace = useWorkspaceStore();
+
+/** Phase 9B: how this server backs the engine up (its tools and their versions), or why it cannot. */
+function backupLine(engine: DatabaseEngine): string | null {
+    if (!engine.available || engine.backup === undefined) {
+        return null;
+    }
+
+    if (!engine.backup.available) {
+        return `Backups: ${engine.backup.reason ?? 'not available'}`;
+    }
+
+    const tools = engine.backup.tools.map((tool) => [tool.tool, toolVersion(tool.version)].filter(Boolean).join(' '));
+
+    return `Backups: ${tools.length > 0 ? tools.join(', ') : 'built in'}`;
+}
 const open = ref(localStorage.getItem('dbstudio.explorer.engines') !== 'collapsed');
 
 function toggle(): void {
@@ -41,6 +57,15 @@ function toggle(): void {
                     <span class="flex-1 truncate">{{ engine.label }}</span>
                     <span class="text-[10.5px] text-fg-subtle">{{ engineStatus(engine).short }}</span>
                 </button>
+                <p
+                    v-if="backupLine(engine)"
+                    class="truncate pr-3 pl-7 text-[10.5px]"
+                    :class="engine.backup?.available ? 'text-fg-subtle' : 'text-warning'"
+                    :title="backupLine(engine) ?? undefined"
+                    data-testid="engine-backup"
+                >
+                    {{ backupLine(engine) }}
+                </p>
             </li>
         </ul>
     </section>

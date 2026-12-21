@@ -46,6 +46,14 @@ return [
             'report' => false,
         ],
 
+        // Phase 9B: backup files. Never served directly; downloads are checked.
+        'backups' => [
+            'driver' => 'local',
+            'root' => (string) (env('BACKUP_PATH') ?: storage_path('app/backups')),
+            'throw' => true,
+            'report' => false,
+        ],
+
         // Files uploaded for imports: never served, read by the worker, then deleted.
         'imports' => [
             'driver' => 'local',

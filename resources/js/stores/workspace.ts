@@ -14,6 +14,7 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     'new-table': 'New Table',
     'new-object': 'New Object',
     exports: 'Exports',
+    backups: 'Backups',
     imports: 'Imports',
     users: 'Users',
     roles: 'Roles & Permissions',

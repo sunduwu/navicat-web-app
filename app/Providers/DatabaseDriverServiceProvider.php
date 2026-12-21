@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Contracts\Database\DatabaseDriverFactory;
 use App\Contracts\Network\HostResolverInterface;
 use App\Contracts\System\ExtensionInspector;
+use App\Data\Backup\BackupLimits;
 use App\Data\Database\ConnectionLimits;
 use App\Data\Database\Editor\EditorLimits;
 use App\Data\Database\Records\DataLimits;
@@ -14,6 +15,13 @@ use App\Data\Export\ExportLimits;
 use App\Data\Import\ImportLimits;
 use App\Enums\DatabaseType;
 use App\Services\Audit\AuditLogger;
+use App\Services\Backup\BackupStorage;
+use App\Services\Backup\BackupStrategyFactory;
+use App\Services\Backup\BackupTools;
+use App\Services\Backup\Strategies\CockroachDbBackupStrategy;
+use App\Services\Backup\Strategies\MySqlBackupStrategy;
+use App\Services\Backup\Strategies\PostgreSqlBackupStrategy;
+use App\Services\Backup\Strategies\SqliteBackupStrategy;
 use App\Services\Database\ConnectionConfigFactory;
 use App\Services\Database\ConnectionPolicy;
 use App\Services\Database\CredentialEncryptionService;
@@ -34,6 +42,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Request;
 use Illuminate\Log\LogManager;
 use Illuminate\Queue\Events\JobFailed;
@@ -67,6 +76,28 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             $app->make(ExtensionInspector::class),
             (bool) $this->config($app)->get('database-connections.ssh.enabled', true)
                 && SshTunnelFactory::usableBinary((string) $this->config($app)->get('database-connections.ssh.binary')),
+            $app->make(BackupTools::class),
+        ));
+
+        // Phase 9B: the configured backup tools. "--version" is read at most once an hour
+        // per tool file (it runs on every workspace page load otherwise).
+        $this->app->singleton(BackupTools::class, fn (Application $app): BackupTools => new BackupTools(
+            (array) $this->config($app)->get('backups.tools', []),
+            static fn (string $path): ?string => $app->make(CacheRepository::class)->remember(
+                'backups:tool-version:'.sha1($path.'|'.(string) @filemtime($path)),
+                3600,
+                static fn (): ?string => BackupTools::runVersion($path),
+            ),
+        ));
+        $this->app->singleton(BackupLimits::class, fn (Application $app): BackupLimits => BackupLimits::fromConfig((array) $this->config($app)->get('backups', [])));
+        $this->app->singleton(BackupStrategyFactory::class);
+        $this->app->when([MySqlBackupStrategy::class, PostgreSqlBackupStrategy::class, SqliteBackupStrategy::class, CockroachDbBackupStrategy::class])
+            ->needs('$timeoutSeconds')
+            ->give(fn (Application $app): int => $app->make(BackupLimits::class)->timeoutSeconds);
+        $this->app->singleton(BackupStorage::class, fn (Application $app): BackupStorage => new BackupStorage(
+            $app->make(BackupLimits::class),
+            $app->make(Filesystem::class),
+            (string) $this->config($app)->get('backups.path', storage_path('app/backups')),
         ));
 
         $this->app->singleton(HostResolverInterface::class, DnsHostResolver::class);

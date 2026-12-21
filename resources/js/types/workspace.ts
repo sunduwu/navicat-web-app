@@ -9,7 +9,7 @@
  * Phase 7A adds 'exports' (the user's background exports); 7B 'imports'.
  * Phase 9A adds the administration tabs: 'users', 'roles' and 'audit'.
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports', 'users', 'roles', 'audit'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports', 'users', 'roles', 'audit', 'backups'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

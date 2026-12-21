@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\Backup\BackupRejectedException;
 use App\Exceptions\Database\DatabaseDriverException;
 use App\Exceptions\Export\ExportRejectedException;
 use App\Exceptions\Import\ImportRejectedException;
@@ -76,6 +77,10 @@ return Application::configure(basePath: dirname(__DIR__))
                 max(1, (int) config('database-connections.exports.requests_per_minute', 20)),
             )->by('exports:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // Phase 9B: starting backups and restores, and saving schedules.
+            RateLimiter::for('backups', fn (Request $request): Limit => Limit::perMinute(10)
+                ->by('backups:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Imports: beginning one and reading its file; the file's pieces on their own.
             RateLimiter::for('imports', fn (Request $request): Limit => Limit::perMinute(
                 max(1, (int) config('database-connections.imports.requests_per_minute', 20)),
@@ -123,7 +128,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // SQL error), already sanitized and written to the audit log. Reporting them would
         // flood laravel.log with stack traces. Unexpected failures are still logged by
         // DatabaseConnectionManager (sanitized) and every other exception is reported.
-        $exceptions->dontReport([DatabaseDriverException::class, ExportRejectedException::class, ImportRejectedException::class]);
+        $exceptions->dontReport([DatabaseDriverException::class, ExportRejectedException::class, ImportRejectedException::class, BackupRejectedException::class]);
 
         // Every API error has the shape {"error": {"code", "message"}} (validation
         // errors keep Laravel's {"message", "errors"} shape for field messages).
@@ -155,6 +160,10 @@ return Application::configure(basePath: dirname(__DIR__))
             : null);
 
         $exceptions->render(fn (ImportRejectedException $e, Request $request): ?JsonResponse => $isApi($request)
+            ? $apiError($e->errorCode, $e->getMessage(), $e->status)
+            : null);
+
+        $exceptions->render(fn (BackupRejectedException $e, Request $request): ?JsonResponse => $isApi($request)
             ? $apiError($e->errorCode, $e->getMessage(), $e->status)
             : null);
 

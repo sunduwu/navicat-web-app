@@ -9,6 +9,7 @@ use App\Contracts\System\ExtensionInspector;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
 use App\Enums\SslMode;
+use App\Services\Backup\BackupTools;
 
 /**
  * Read model describing every target engine and its real runtime availability,
@@ -20,6 +21,7 @@ final class EngineCatalog
         private readonly DatabaseDriverFactory $registry,
         private readonly ExtensionInspector $extensions,
         private readonly bool $sshAvailable = false,
+        private readonly ?BackupTools $backupTools = null,
     ) {}
 
     /**
@@ -40,7 +42,8 @@ final class EngineCatalog
      *     queryExport: bool,
      *     ssh: bool,
      *     verified: bool,
-     *     closedFeatures: list<string>
+     *     closedFeatures: list<string>,
+     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>}
      * }>
      */
     public function all(): array
@@ -66,7 +69,8 @@ final class EngineCatalog
      *     queryExport: bool,
      *     ssh: bool,
      *     verified: bool,
-     *     closedFeatures: list<string>
+     *     closedFeatures: list<string>,
+     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>}
      * }
      */
     public function describe(DatabaseType $type): array
@@ -96,6 +100,8 @@ final class EngineCatalog
             'ssh' => $this->sshAvailable && ! $type->isFileBased(),
             'verified' => $type->verifiedOnRealServer(),
             'closedFeatures' => $type->closedFeatures(),
+            // Phase 9B: whether backups can be made here (tools configured), and why not.
+            'backup' => ($this->backupTools ?? new BackupTools([]))->availability($type)->toArray(),
         ];
     }
 }

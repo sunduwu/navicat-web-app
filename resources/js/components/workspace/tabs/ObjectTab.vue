@@ -5,6 +5,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import ObjectEditor from '@/components/objects/ObjectEditor.vue';
 import { definitionLocation, definitionParams, useObjectTabs } from '@/composables/useObjectTabs';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
+import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
 import { objectApi } from '@/services/objects';
 import { useConnectionsStore } from '@/stores/connections';
@@ -13,6 +14,7 @@ import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { ObjectLocation, ObjectRead } from '@/types/objects';
 import type { WorkspaceTab } from '@/types/workspace';
+import { closedFeatureHint } from '@/utils/engines';
 import { TYPE_LABELS } from '@/utils/explorerNodes';
 
 /**
@@ -37,7 +39,13 @@ const canModify = computed(() => permissions.value.includes('schema.modify'));
 const canExecute = computed(() => permissions.value.includes('sql.execute'));
 
 const read = ref<ObjectRead | null>(null);
+/** Engines without the object editor (Oracle, core only): the definition, read-only. */
+const editorClosed = computed(() => closedFeatureHint(profile.value?.type, 'objectEditor'));
+const plainDefinition = ref<string | null>(null);
+const definitionText = computed(() => (editorClosed.value ? plainDefinition.value : (read.value?.definition ?? null)));
 const loading = ref(false);
+/** Whether the read-only definition has been read (engines without the object editor). */
+const loaded = ref(false);
 const error = ref<{ code: string; message: string } | null>(null);
 const editor = ref<InstanceType<typeof ObjectEditor> | null>(null);
 
@@ -86,6 +94,12 @@ async function load(discard = false): Promise<void> {
     error.value = null;
 
     try {
+        if (editorClosed.value) {
+            await loadPlain(discard);
+
+            return;
+        }
+
         read.value = await objectApi.definition(location.value);
 
         if (discard) {
@@ -104,6 +118,26 @@ async function load(discard = false): Promise<void> {
     }
 }
 
+/** The definition through the explorer (routines and triggers), without the editor. */
+async function loadPlain(refresh: boolean): Promise<void> {
+    const current = params.value;
+
+    if (!current || current.objectType === 'view' || current.objectType === 'materialized_view') {
+        error.value = { code: 'unsupported', message: `View definitions are not shown for ${profile.value?.engineLabel ?? 'this engine'} yet.` };
+
+        return;
+    }
+
+    const found = await explorerApi.definition(
+        current.connectionId,
+        { database: current.database, schema: current.schema, type: current.objectType, name: current.lookupName, table: current.table },
+        refresh,
+    );
+    plainDefinition.value = found?.definition ?? null;
+    read.value = null;
+    loaded.value = true;
+}
+
 function reloadFromServer(): void {
     if (editor.value?.dirty === true && !window.confirm('Reload the definition from the server and discard your unsaved changes?')) {
         return;
@@ -119,7 +153,7 @@ async function connect(): Promise<void> {
 }
 
 async function copy(): Promise<void> {
-    const definition = read.value?.definition;
+    const definition = definitionText.value;
 
     if (!definition) {
         return;
@@ -196,7 +230,7 @@ watch(
                 <button
                     type="button"
                     class="flex h-7 items-center gap-1.5 rounded border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
-                    :disabled="!read?.definition"
+                    :disabled="!definitionText"
                     title="Copy the definition as loaded"
                     @click="copy"
                 >
@@ -229,7 +263,20 @@ watch(
             </button>
         </div>
 
-        <div v-if="!error && (!read || !location)" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
+        <template v-if="editorClosed">
+            <p class="shrink-0 border-b border-line px-4 py-1.5 text-[11.5px] text-fg-muted" data-testid="editor-unavailable">{{ editorClosed }}</p>
+            <div v-if="!error && !loaded" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
+                <LoaderCircle class="size-4 animate-spin" /> Loading definition…
+            </div>
+            <p v-else-if="!error && !plainDefinition" class="px-6 py-10 text-center text-[12.5px] text-fg-muted">
+                The server did not return this object's definition. Your database account may not be allowed to read it.
+            </p>
+            <pre v-else-if="plainDefinition" class="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[12.5px] whitespace-pre" data-testid="definition-text">{{
+                plainDefinition
+            }}</pre>
+        </template>
+
+        <div v-else-if="!error && (!read || !location)" class="flex items-center justify-center gap-2 py-10 text-[12.5px] text-fg-muted">
             <LoaderCircle class="size-4 animate-spin" /> Loading definition…
         </div>
 

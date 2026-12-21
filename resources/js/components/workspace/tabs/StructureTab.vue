@@ -15,6 +15,7 @@ import type { TableLocation } from '@/types/data';
 import type { TableStructure } from '@/types/explorer';
 import type { TableDefinitionRead } from '@/types/schema';
 import type { WorkspaceTab } from '@/types/workspace';
+import { closedFeatureHint } from '@/utils/engines';
 
 const props = defineProps<{ tab: WorkspaceTab }>();
 
@@ -30,8 +31,12 @@ const params = computed(() => structureParams(props.tab.params));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
 
 const structure = ref<TableStructure | null>(null);
+/** Engines without a designer (Oracle, core only) show the read-only structure instead. */
+const designerClosed = computed(() =>
+    page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table' ? closedFeatureHint(profile.value?.type, 'designer') : null,
+);
 /** Tables of users who may change the schema open in the table designer. */
-const canDesign = computed(() => page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table');
+const canDesign = computed(() => page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table' && designerClosed.value === null);
 const design = ref<TableDefinitionRead | null>(null);
 // Exposed refs are unwrapped on the component instance: `dirty` is a plain boolean here.
 const designer = ref<{ dirty: boolean } | null>(null);
@@ -223,6 +228,7 @@ function openReferenced(reference: { name: string; schema: string | null; databa
         />
 
         <template v-else-if="structure">
+            <p v-if="designerClosed" class="shrink-0 border-b border-line px-4 py-1.5 text-[11.5px] text-fg-muted" data-testid="designer-unavailable">{{ designerClosed }}</p>
             <nav class="flex shrink-0 gap-0.5 border-b border-line px-3" role="tablist" aria-label="Structure sections">
                 <button
                     v-for="item in sections"

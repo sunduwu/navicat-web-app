@@ -4,9 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportsApi } from '@/services/exports';
 import { ApiError } from '@/services/http';
 import { useExportsStore } from '@/stores/exports';
+import { useConnectionsStore } from '@/stores/connections';
 import { useMessagesStore } from '@/stores/messages';
 import { useWorkspaceStore } from '@/stores/workspace';
+import type { ConnectionProfile } from '@/types';
 import type { DataExport, ExportList, ExportPayload } from '@/types/exports';
+
+vi.mock('@inertiajs/vue3', () => ({
+    usePage: () => ({ props: { engines: [{ type: 'oracle', label: 'Oracle Database', closedFeatures: ['designer', 'objectEditor', 'export', 'import'] }] } }),
+}));
 
 vi.mock('@/services/exports', () => ({
     exportsApi: { list: vi.fn(), create: vi.fn(), cancel: vi.fn(), remove: vi.fn() },
@@ -202,5 +208,15 @@ describe('exports store', () => {
 
         expect(useMessagesStore().items[0]).toMatchObject({ level: 'error', text: 'This export has already ended.' });
         expect(api.list).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not open on an engine that does not have the feature yet', () => {
+        useConnectionsStore().hydrate([{ id: 9, name: 'Ora', type: 'oracle', state: { status: 'connected' } } as unknown as ConnectionProfile]);
+        const store = useExportsStore();
+
+        store.openDialog({ kind: 'tables', connectionId: 9, database: 'ORCLPDB1', schema: 'HR' } as never);
+
+        expect(store.dialog).toBeNull();
+        expect(useMessagesStore().items.at(-1)?.text).toBe('Export is not available for Oracle Database yet.');
     });
 });

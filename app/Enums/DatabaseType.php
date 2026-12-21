@@ -60,7 +60,8 @@ enum DatabaseType: string
             self::MySQL, self::MariaDB => [SslMode::Disable, SslMode::Prefer, SslMode::Require, SslMode::VerifyFull],
             self::SQLServer => [SslMode::Disable, SslMode::Require, SslMode::VerifyFull],
             self::SQLite => [SslMode::Disable],
-            self::Oracle => [SslMode::Disable, SslMode::Prefer],
+            // TCPS needs an Oracle wallet: no TLS here; the SSH tunnel is the encrypted path.
+            self::Oracle => [SslMode::Disable],
         };
     }
 
@@ -120,7 +121,7 @@ enum DatabaseType: string
             self::PostgreSQL, self::CockroachDB => 'pdo_pgsql',
             self::SQLServer => 'pdo_sqlsrv',
             self::SQLite => 'pdo_sqlite',
-            self::Oracle => 'oci8',
+            self::Oracle => 'pdo_oci',
         };
     }
 
@@ -156,6 +157,26 @@ enum DatabaseType: string
             self::MySQL, self::MariaDB, self::PostgreSQL, self::CockroachDB, self::SQLServer => true,
             self::SQLite, self::Oracle => false,
         };
+    }
+
+    /**
+     * Whether the driver has been run against a real server of this engine. Oracle was
+     * built without one (Phase 8C): the app says so wherever the engine is chosen.
+     */
+    public function verifiedOnRealServer(): bool
+    {
+        return $this !== self::Oracle;
+    }
+
+    /**
+     * Features the app has for other engines but not yet for this one (Phase 8C: Oracle
+     * is core only). The UI marks or hides them; the services refuse them anyway.
+     *
+     * @return list<'designer'|'objectEditor'|'export'|'import'>
+     */
+    public function closedFeatures(): array
+    {
+        return $this === self::Oracle ? ['designer', 'objectEditor', 'export', 'import'] : [];
     }
 
     public function databaseBoundConnections(): bool

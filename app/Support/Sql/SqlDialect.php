@@ -46,6 +46,10 @@ final readonly class SqlDialect
         public bool $anonymousBlocks = false,
         public bool $goBatches = false,
         public bool $transactSql = false,
+        // Oracle: q'[…]' quoting, and PL/SQL units (BEGIN, DECLARE, CREATE PROCEDURE…)
+        // that keep their semicolons and end only at a line holding "/" (SQL*Plus rule).
+        public bool $qQuotes = false,
+        public bool $slashTerminatedUnits = false,
     ) {}
 
     public static function for(DatabaseType $type): self
@@ -74,7 +78,11 @@ final readonly class SqlDialect
                 compoundObjects: ['TRIGGER'],
             ),
             DatabaseType::SQLServer => new self(bracketIdentifiers: true, goBatches: true, transactSql: true),
-            default => new self,
+            DatabaseType::Oracle => new self(
+                compoundObjects: ['PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'TYPE'],
+                qQuotes: true,
+                slashTerminatedUnits: true,
+            ),
         };
     }
 }

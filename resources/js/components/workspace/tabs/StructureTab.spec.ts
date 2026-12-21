@@ -11,7 +11,7 @@ import type { ConnectionProfile } from '@/types';
 import type { TableDefinitionRead } from '@/types/schema';
 import type { WorkspaceTab } from '@/types/workspace';
 
-const page = vi.hoisted(() => ({ props: { auth: { permissions: [] as string[] } } }));
+const page = vi.hoisted(() => ({ props: { auth: { permissions: [] as string[] }, engines: [] as { type: string; label: string; closedFeatures: string[] }[] } }));
 
 vi.mock('@inertiajs/vue3', () => ({ usePage: () => page }));
 
@@ -74,6 +74,7 @@ describe('StructureTab', () => {
         setActivePinia(createPinia());
         vi.clearAllMocks();
         page.props.auth.permissions = [];
+        page.props.engines = [];
     });
 
     /** Mounts the tab as the active workspace tab (tabs load when first shown). */
@@ -222,6 +223,29 @@ describe('StructureTab', () => {
         await flushPromises();
         expect(view.find('[data-testid="table-designer"]').exists()).toBe(false);
         expect(api.structure).toHaveBeenCalledTimes(1);
+    });
+
+    it('schema editors on an engine without a designer see the structure view', async () => {
+        useConnectionsStore().hydrate([
+            {
+                id: 7,
+                name: 'Ora',
+                type: 'oracle',
+                supportsSchemas: true,
+                state: { status: 'connected', connectedAt: null, lastActivityAt: null, serverVersion: null, encrypted: false },
+            } as unknown as ConnectionProfile,
+        ]);
+        page.props.engines = [{ type: 'oracle', label: 'Oracle Database', closedFeatures: ['designer', 'objectEditor', 'export', 'import'] }];
+        page.props.auth.permissions = ['structure.view', 'schema.modify'];
+        api.structure.mockResolvedValue({ columns: [], indexes: [], foreignKeys: [] });
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+
+        expect(schema.definition).not.toHaveBeenCalled();
+        expect(api.structure).toHaveBeenCalled();
+        expect(wrapper.find('[data-testid="columns-table"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="designer-unavailable"]').text()).toBe('The table designer is not available for Oracle Database yet.');
     });
 
     it('refresh asks before discarding unsaved designer edits', async () => {

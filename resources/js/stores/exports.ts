@@ -2,8 +2,10 @@ import { defineStore } from 'pinia';
 import { shallowRef } from 'vue';
 import { usePolledList } from '@/composables/usePolledList';
 import { exportsApi } from '@/services/exports';
+import { useConnectionsStore } from '@/stores/connections';
 import { useMessagesStore } from '@/stores/messages';
 import type { DataExport, ExportPayload, ExportTarget } from '@/types/exports';
+import { closedFeatureHint } from '@/utils/engines';
 
 const isPending = (item: DataExport): boolean => item.status === 'queued' || item.status === 'running';
 
@@ -37,6 +39,14 @@ export const useExportsStore = defineStore('exports', () => {
     const dialog = shallowRef<ExportTarget | null>(null);
 
     function openDialog(target: ExportTarget): void {
+        const closed = closedFeatureHint(useConnectionsStore().byId(target.connectionId)?.type, 'export');
+
+        if (closed !== null) {
+            useMessagesStore().push('warning', closed);
+
+            return;
+        }
+
         dialog.value = target;
         // The dialog offers only what the worker can write.
         void refresh();

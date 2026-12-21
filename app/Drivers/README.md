@@ -12,7 +12,7 @@ changes to controllers, services or the UI.
 | PostgreSQL   | `PostgreSQL/`  | 2             |
 | SQLite       | `SQLite/`      | 2             |
 | SQL Server   | `SQLServer/`   | 8             |
-| Oracle       | `Oracle/`      | 8             |
+| Oracle       | `Oracle/`      | 8C (core)     |
 | CockroachDB  | `CockroachDB/` | 8             |
 
 ## How the pieces fit
@@ -103,10 +103,11 @@ extension is loaded.
   MySQL and MariaDB run it in strict mode; PostgreSQL moves sequences past imported ids.
   `Pdo\PdoRowImport` holds what the engines share.
 
-## Implemented drivers (Phases 2, 8A and 8B)
+## Implemented drivers (Phases 2, 8A, 8B and 8C)
 `MySQL\MySqlDriver`, `MariaDB\MariaDbDriver`, `PostgreSQL\PostgreSqlDriver`,
-`SQLite\SqliteDriver`, `SQLServer\SqlServerDriver` (Phase 8A) and
-`CockroachDB\CockroachDbDriver` (Phase 8B), all built on
+`SQLite\SqliteDriver`, `SQLServer\SqlServerDriver` (Phase 8A),
+`CockroachDB\CockroachDbDriver` (Phase 8B) and `Oracle\OracleDriver` (Phase 8C, core
+only, untested on a real server), all built on
 `Pdo\AbstractPdoDriver`. Each one has a
 real-server contract test in `tests/Integration/Drivers/` (extend
 `DriverIntegrationTestCase`, or `NetworkDriverIntegrationTestCase` for server
@@ -137,6 +138,20 @@ there (`checkServer`, `afterReadOnlyBegin`, `runsNonQueriesOutsideTransaction`,
 (type changes alone, `ALTER PRIMARY KEY`); `CockroachDbDataTransfer` holds the export and
 import differences. Read-only work runs with `SET LOCAL autocommit_before_ddl = off`.
 See `docs/phase-8b-cockroachdb-ssh.md` for the limits.
+
+### Oracle (Phase 8C)
+`OracleDriver` uses `pdo_oci` with autocommit off (Oracle's COMMIT model) and was built
+without an Oracle server: `DatabaseType::verifiedOnRealServer()` is false for it, and
+`tests/Integration/Drivers/OracleDriverTest` (standalone: the shared contract's fixed
+`dbs_*` names, scratch databases and autocommit do not fit Oracle) is skipped until
+`DB_IT_ORACLE_*` is set. The pure parts carry the unit tests: `OracleConnectDescriptor`
+(validated connect descriptor), `OracleErrorClassifier` (ORA codes, no client text),
+`OracleStatementKind` (read-only guard, DDL-commit note, created PL/SQL units),
+`OracleValues` (NLS masks, writable types, empty string = NULL), `OracleSql` (paging,
+case-insensitive LIKE, compared and selected columns, bounded LOB reads) and
+`OracleMetadata` (`ALL_*` dictionary queries). `OracleClosedFeatures` refuses the
+designer, object editor, export and import. Two hooks in `AbstractPdoDriver` exist for
+it: `emptyCondition()` and `convertFetchedRow()`. See `docs/phase-8c-oracle.md`.
 
 ### SSH tunnels (Phase 8B)
 `DatabaseConnectionManager` opens an `Ssh\SshTunnel` (OpenSSH `ssh -N -L`, shared per

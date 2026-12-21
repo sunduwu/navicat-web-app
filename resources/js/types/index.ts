@@ -75,7 +75,13 @@ export interface DatabaseEngine {
     queryExport: boolean;
     /** Whether connections can go through an SSH tunnel (switched on, the client found, not a file). */
     ssh: boolean;
+    /** False when the driver was built without a real server to test against (Oracle). */
+    verified: boolean;
+    /** Features this engine does not have yet (Oracle: core only). Absent means none. */
+    closedFeatures?: EngineFeature[];
 }
+
+export type EngineFeature = 'designer' | 'objectEditor' | 'export' | 'import';
 
 export type ConnectionStatus = 'connected' | 'disconnected';
 
@@ -116,6 +122,8 @@ export interface ConnectionProfile {
     effectivePort: number | null;
     username: string | null;
     database: string | null;
+    /** Oracle only: whether "database" is a service name or a SID. */
+    oracleConnectBy?: 'service' | 'sid' | null;
     /** SQLite only: path relative to the server's SQLite directory. */
     filePath: string | null;
     sslMode: SslModeValue;
@@ -195,6 +203,8 @@ export interface ConnectionSettingsPayload {
     password?: string | null;
     clear_password?: boolean;
     database?: string | null;
+    /** Oracle only. */
+    oracle_connect_by?: 'service' | 'sid';
     file_path?: string | null;
     ssl_mode?: SslModeValue | null;
     /** PEM text replaces, null removes, absent keeps the stored file. */

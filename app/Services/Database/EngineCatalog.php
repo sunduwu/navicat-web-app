@@ -38,7 +38,9 @@ final class EngineCatalog
      *     sslModes: list<string>,
      *     sslFiles: bool,
      *     queryExport: bool,
-     *     ssh: bool
+     *     ssh: bool,
+     *     verified: bool,
+     *     closedFeatures: list<string>
      * }>
      */
     public function all(): array
@@ -62,7 +64,9 @@ final class EngineCatalog
      *     sslModes: list<string>,
      *     sslFiles: bool,
      *     queryExport: bool,
-     *     ssh: bool
+     *     ssh: bool,
+     *     verified: bool,
+     *     closedFeatures: list<string>
      * }
      */
     public function describe(DatabaseType $type): array
@@ -87,9 +91,11 @@ final class EngineCatalog
             'plannedPhase' => $type->plannedPhase(),
             'sslModes' => array_map(static fn (SslMode $mode): string => $mode->value, $type->sslModes()),
             'sslFiles' => $type->acceptsTlsFiles(),
-            'queryExport' => $type->runsReadOnlyQueries(),
+            'queryExport' => $type->runsReadOnlyQueries() && ! in_array('export', $type->closedFeatures(), true),
             // SSH tunnels: switched on for the deployment, the client found, a network engine.
             'ssh' => $this->sshAvailable && ! $type->isFileBased(),
+            'verified' => $type->verifiedOnRealServer(),
+            'closedFeatures' => $type->closedFeatures(),
         ];
     }
 }

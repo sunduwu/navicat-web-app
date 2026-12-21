@@ -27,6 +27,8 @@ interface FormState {
     password: string;
     clearPassword: boolean;
     database: string;
+    /** Oracle: whether "database" is a service name or a SID. */
+    oracleConnectBy: 'service' | 'sid';
     filePath: string;
     sslMode: SslModeValue;
     connectTimeout: string;
@@ -220,6 +222,7 @@ function blankForm(): FormState {
         password: '',
         clearPassword: false,
         database: '',
+        oracleConnectBy: 'service',
         filePath: '',
         sslMode: 'prefer',
         connectTimeout: '10',
@@ -250,6 +253,7 @@ function fill(profile: ConnectionProfile | null): void {
         port: profile.port === null ? '' : String(profile.port),
         username: profile.username ?? '',
         database: profile.database ?? '',
+        oracleConnectBy: profile.oracleConnectBy ?? 'service',
         filePath: profile.filePath ?? '',
         sslMode: profile.sslMode,
         connectTimeout: String(profile.connectTimeout),
@@ -285,6 +289,9 @@ watch(
     },
 );
 
+const isOracle = computed(() => form.type === 'oracle');
+const databaseLabel = computed(() => (isOracle.value ? (form.oracleConnectBy === 'sid' ? 'SID' : 'Service name') : 'Default database'));
+
 const toInt = (value: string): number | null => (value.trim() === '' ? null : Number.parseInt(value, 10));
 
 function payload(forTest: boolean): ConnectionSettingsPayload {
@@ -300,6 +307,10 @@ function payload(forTest: boolean): ConnectionSettingsPayload {
               database: form.database.trim() === '' ? null : form.database.trim(),
               ssl_mode: form.sslMode,
           };
+
+    if (isOracle.value) {
+        settings.oracle_connect_by = form.oracleConnectBy;
+    }
 
     if (tlsFiles.value) {
         for (const { field } of TLS_FIELDS) {
@@ -412,7 +423,7 @@ const inputClass =
                     <div>
                         <select id="cd-type" v-model="form.type" :class="inputClass">
                             <option v-for="option in availableEngines" :key="option.type" :value="option.type">
-                                {{ option.label }}
+                                {{ option.label }}{{ option.verified ? '' : ' — untested on a real server' }}
                             </option>
                             <optgroup v-if="unavailableEngines.length > 0" label="Not available">
                                 <option v-for="option in unavailableEngines" :key="option.type" :value="option.type" disabled>
@@ -421,6 +432,9 @@ const inputClass =
                                 </option>
                             </optgroup>
                         </select>
+                        <p v-if="engine && !engine.verified" data-test="engine-untested" class="mt-1 text-[11.5px] text-warning">
+                            This driver is untested on a real server: it was built without one to test against.
+                        </p>
                         <p v-if="fieldError('type')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('type') }}</p>
                     </div>
 
@@ -519,9 +533,27 @@ const inputClass =
                         </label>
                     </div>
 
-                    <label for="cd-database" class="text-fg-muted">Default database</label>
+                    <template v-if="isOracle">
+                        <label for="cd-connect-by" class="text-fg-muted">Connect by</label>
+                        <div>
+                            <select id="cd-connect-by" v-model="form.oracleConnectBy" :class="inputClass">
+                                <option value="service">Service name</option>
+                                <option value="sid">SID</option>
+                            </select>
+                            <p v-if="fieldError('oracle_connect_by')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('oracle_connect_by') }}</p>
+                        </div>
+                    </template>
+
+                    <label for="cd-database" class="text-fg-muted">{{ databaseLabel }}</label>
                     <div>
-                        <input id="cd-database" v-model="form.database" :class="inputClass" autocomplete="off" spellcheck="false" placeholder="Optional" />
+                        <input
+                            id="cd-database"
+                            v-model="form.database"
+                            :class="inputClass"
+                            autocomplete="off"
+                            spellcheck="false"
+                            :placeholder="isOracle ? 'Required' : 'Optional'"
+                        />
                         <p v-if="fieldError('database')" class="mt-1 text-[11.5px] text-danger">{{ fieldError('database') }}</p>
                     </div>
 

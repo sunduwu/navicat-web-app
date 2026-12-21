@@ -29,6 +29,7 @@ const engine = (type: string, label: string, extra: Partial<DatabaseEngine> = {}
     sslFiles: true,
     queryExport: true,
     ssh: true,
+    verified: true,
     ...extra,
 });
 
@@ -87,6 +88,58 @@ describe('ConnectionDialog', () => {
 
         expect(oracle?.attributes('disabled')).toBeDefined();
         expect(oracle?.text()).toContain('Phase 8');
+    });
+
+    it('marks an engine untested on a real server in the list and under the select', async () => {
+        const store = useConnectionsStore();
+        const oracle = engine('oracle', 'Oracle Database', { defaultPort: 1521, supportsSchemas: true, requiredExtension: 'pdo_oci', sslModes: ['disable'], sslFiles: false, verified: false });
+        const wrapper = mount(ConnectionDialog, { props: { engines: [engine('mysql', 'MySQL'), oracle] }, attachTo: document.body });
+        store.openCreate();
+        await wrapper.vm.$nextTick();
+
+        const option = wrapper.findAll('#cd-type option').find((candidate) => candidate.text().includes('Oracle'));
+        expect(option?.text()).toContain('untested on a real server');
+        expect(wrapper.find('[data-test="engine-untested"]').exists()).toBe(false);
+
+        await wrapper.find('#cd-type').setValue('oracle');
+        expect(wrapper.find('[data-test="engine-untested"]').text()).toContain('untested on a real server');
+        wrapper.unmount();
+    });
+
+    it('asks Oracle for a service name or SID and sends the choice', async () => {
+        const store = useConnectionsStore();
+        const oracle = engine('oracle', 'Oracle Database', { defaultPort: 1521, supportsSchemas: true, requiredExtension: 'pdo_oci', sslModes: ['disable'], sslFiles: false, verified: false });
+        const wrapper = mount(ConnectionDialog, { props: { engines: [engine('mysql', 'MySQL'), oracle] }, attachTo: document.body });
+        store.openCreate();
+        await wrapper.vm.$nextTick();
+        api.create.mockResolvedValue({ id: 3, name: 'HR' } as never);
+
+        expect(wrapper.find('#cd-connect-by').exists()).toBe(false);
+        await wrapper.find('#cd-type').setValue('oracle');
+        expect(wrapper.find('label[for="cd-database"]').text()).toBe('Service name');
+
+        await wrapper.find('#cd-connect-by').setValue('sid');
+        expect(wrapper.find('label[for="cd-database"]').text()).toBe('SID');
+        await wrapper.find('#cd-name').setValue('HR');
+        await wrapper.find('#cd-host').setValue('10.0.0.5');
+        await wrapper.find('#cd-user').setValue('hr');
+        await wrapper.find('#cd-database').setValue('ORCL');
+        await wrapper.find('form').trigger('submit');
+
+        expect(api.create.mock.calls[0]?.[0]).toMatchObject({ type: 'oracle', database: 'ORCL', oracle_connect_by: 'sid' });
+        wrapper.unmount();
+    });
+
+    it('sends no connect-by choice for other engines', async () => {
+        const { wrapper } = await openDialog();
+        api.create.mockResolvedValue({ id: 1, name: 'Prod' } as never);
+        await wrapper.find('#cd-name').setValue('Prod');
+        await wrapper.find('#cd-host').setValue('db.internal');
+        await wrapper.find('#cd-user').setValue('app');
+        await wrapper.find('form').trigger('submit');
+
+        expect(api.create.mock.calls[0]?.[0]).not.toHaveProperty('oracle_connect_by');
+        wrapper.unmount();
     });
 
     it('sends network settings with the password untrimmed', async () => {

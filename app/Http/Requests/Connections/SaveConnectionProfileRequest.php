@@ -62,6 +62,7 @@ class SaveConnectionProfileRequest extends ConnectionSettingsRequest
             'ssl_mode' => $settings['ssl_mode'] ?? null,
             'connect_timeout' => $settings['connect_timeout'] ?? null,
             'query_timeout' => $settings['query_timeout'] ?? null,
+            'options' => $settings['options'] ?? null,
         ];
     }
 

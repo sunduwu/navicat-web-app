@@ -32,7 +32,7 @@ use SensitiveParameter;
 final class ConnectionProfileService
 {
     /** Attributes that change how the server is reached; editing them disconnects. */
-    private const CONNECTION_FIELDS = ['type', 'host', 'port', 'username', 'database', 'file_path', 'ssl_mode', 'connect_timeout', 'query_timeout'];
+    private const CONNECTION_FIELDS = ['type', 'host', 'port', 'username', 'database', 'file_path', 'ssl_mode', 'connect_timeout', 'query_timeout', 'options'];
 
     /** Attributes that say which server is read, and as whom. */
     private const TARGET_FIELDS = ['type', 'host', 'port', 'username', 'file_path'];
@@ -183,7 +183,7 @@ final class ConnectionProfileService
      * Test unsaved settings from the connection dialog. When editing an existing profile
      * with a blank password field, the saved password is used.
      *
-     * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null}  $settings
+     * @param  array{type: string, host?: string|null, port?: int|null, username?: string|null, database?: string|null, file_path?: string|null, ssl_mode?: string|null, connect_timeout?: int|null, query_timeout?: int|null, options?: array<string, string>|null}  $settings
      * @param  array<string, string|null>  $certificates  TLS files typed in the dialog; absent ones come from $existing.
      * @param  array<string, bool|int|string|null>  $ssh  SSH settings typed in the dialog; absent ones come from $existing.
      */
@@ -290,7 +290,7 @@ final class ConnectionProfileService
         $type = DatabaseType::tryFrom((string) ($attributes['type'] ?? ''));
 
         if ($type?->isFileBased()) {
-            return array_merge($attributes, ['host' => null, 'port' => null, 'username' => null, 'database' => null, 'ssl_mode' => 'disable']);
+            return array_merge($attributes, ['host' => null, 'port' => null, 'username' => null, 'database' => null, 'ssl_mode' => 'disable', 'options' => null]);
         }
 
         if ($type !== null) {

@@ -21,7 +21,7 @@ final class SqlSplitter
     /** Object kinds a CREATE statement names; the first one found decides the kind. */
     private const OBJECT_KINDS = [
         'TABLE', 'VIEW', 'INDEX', 'SEQUENCE', 'DATABASE', 'SCHEMA', 'USER', 'ROLE', 'TYPE', 'DOMAIN',
-        'EXTENSION', 'SERVER', 'TABLESPACE', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT', 'RULE', 'POLICY',
+        'EXTENSION', 'SERVER', 'TABLESPACE', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT', 'RULE', 'POLICY', 'PACKAGE',
     ];
 
     /** Words that begin (or are part of) a routine body which is one simple statement. */
@@ -152,7 +152,28 @@ final class SqlSplitter
                 continue;
             }
 
+            if ($this->dialect->slashTerminatedUnits && $char === '/' && $this->atLineStart($i)
+                && preg_match('/\G\/[ \t]*(?=\r?\n|$)/', $sql, $match, 0, $i) === 1) {
+                if (! $final && $i + strlen($match[0]) >= $this->length) {
+                    break; // its line may go on
+                }
+
+                $this->emit();
+                $i += strlen($match[0]);
+                $consumed = $i;
+
+                continue;
+            }
+
             if (($this->depth === 0 || $this->delimiter !== ';') && substr_compare($sql, $this->delimiter, $i, strlen($this->delimiter)) === 0) {
+                if ($this->inPlsqlUnit()) {
+                    // Part of the unit: it ends at a "/" line or at the end of the script.
+                    $this->content($i, $i + 1, ';');
+                    $i++;
+
+                    continue;
+                }
+
                 $this->emit();
                 $i += strlen($this->delimiter);
                 $consumed = $i;
@@ -250,6 +271,15 @@ final class SqlSplitter
             if ($this->isExecutableComment($sql, $i)) {
                 $this->content($i, $end, '/');
             }
+
+            return $end;
+        }
+
+        if ($this->dialect->qQuotes && preg_match("/\\G[Nn]?[Qq]'(.)/s", $sql, $match, 0, $i) === 1 && ! $this->isIdentifierChar($sql[$i - 1] ?? ' ')) {
+            $closer = ['[' => ']', '{' => '}', '<' => '>', '(' => ')'][$match[1]] ?? $match[1];
+            $closing = strpos($sql, $closer."'", $i + strlen($match[0]));
+            $end = $closing === false ? $this->length : $closing + 2;
+            $this->content($i, $end, "'");
 
             return $end;
         }
@@ -381,7 +411,21 @@ final class SqlSplitter
      */
     private function hasControlBodies(): bool
     {
-        return ! $this->dialect->compoundNeedsAtomic && in_array('PROCEDURE', $this->dialect->compoundObjects, true);
+        return ! $this->dialect->compoundNeedsAtomic && ! $this->dialect->slashTerminatedUnits && in_array('PROCEDURE', $this->dialect->compoundObjects, true);
+    }
+
+    /**
+     * Oracle: an anonymous block or a CREATE of a PL/SQL unit, whose semicolons are its own.
+     */
+    private function inPlsqlUnit(): bool
+    {
+        if (! $this->dialect->slashTerminatedUnits) {
+            return false;
+        }
+
+        $first = $this->words[0] ?? null;
+
+        return $first === 'BEGIN' || $first === 'DECLARE' || $this->isCompound();
     }
 
     /**

@@ -3,9 +3,11 @@ import { ref, shallowRef } from 'vue';
 import { usePolledList } from '@/composables/usePolledList';
 import { ApiError, toApiError } from '@/services/http';
 import { importsApi } from '@/services/imports';
+import { useConnectionsStore } from '@/stores/connections';
 import { useLayoutStore } from '@/stores/layout';
 import { useMessagesStore } from '@/stores/messages';
 import type { DataImport, DataImportDetail, ImportFormat, ImportTarget, ReaderOptions, StartImportPayload } from '@/types/imports';
+import { closedFeatureHint } from '@/utils/engines';
 
 /** The server takes 40 MB per request here; pieces stay well below. */
 export const PIECE_BYTES = 4 * 1024 * 1024;
@@ -94,6 +96,14 @@ export const useImportsStore = defineStore('imports', () => {
     const wizard = shallowRef<ImportTarget | null>(null);
 
     function openWizard(target: ImportTarget): void {
+        const closed = closedFeatureHint(useConnectionsStore().byId(target.connectionId)?.type, 'import');
+
+        if (closed !== null) {
+            useMessagesStore().push('warning', closed);
+
+            return;
+        }
+
         wizard.value = target;
         // The wizard says when no worker is there to read the file.
         void refresh();

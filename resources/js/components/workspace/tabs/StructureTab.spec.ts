@@ -225,6 +225,29 @@ describe('StructureTab', () => {
         expect(api.structure).toHaveBeenCalledTimes(1);
     });
 
+    it('a schema editor on a read-shared table gets the read-only structure, not the designer', async () => {
+        useConnectionsStore().hydrate([
+            {
+                id: 7,
+                name: 'Shared PG',
+                type: 'pgsql',
+                supportsSchemas: true,
+                access: 'read',
+                permissions: ['structure.view', 'sql.execute', 'data.export'],
+                state: { status: 'connected', connectedAt: null, lastActivityAt: null, serverVersion: null, encrypted: false },
+            } as unknown as ConnectionProfile,
+        ]);
+        page.props.auth.permissions = ['structure.view', 'schema.modify'];
+        api.structure.mockResolvedValue({ columns: [], indexes: [], foreignKeys: [] });
+
+        const wrapper = mountActive(tab);
+        await flushPromises();
+
+        expect(schema.definition).not.toHaveBeenCalled();
+        expect(wrapper.find('[data-testid="table-designer"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="columns-table"]').exists()).toBe(true);
+    });
+
     it('schema editors on an engine without a designer see the structure view', async () => {
         useConnectionsStore().hydrate([
             {

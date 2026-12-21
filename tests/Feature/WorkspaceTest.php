@@ -78,6 +78,8 @@ class WorkspaceTest extends TestCase
                     'email' => $user->email,
                     'role' => 'developer',
                     'roleLabel' => 'Developer',
+                    'mustChangePassword' => false,
+                    'passwordResetByAdmin' => false,
                 ])
                 ->where('auth.permissions', ['structure.view', 'sql.execute', 'records.modify', 'data.export'])
                 ->has('app.name')

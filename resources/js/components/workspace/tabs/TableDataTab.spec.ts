@@ -240,6 +240,27 @@ describe('TableDataTab', () => {
         expect(gridChanges(wrapper).count.value).toBe(2);
     });
 
+    it('a read share offers no import even when the role could import', async () => {
+        useConnectionsStore().hydrate([
+            {
+                id: 7,
+                name: 'Shared MariaDB',
+                type: 'mariadb',
+                supportsSchemas: false,
+                access: 'read',
+                ownerName: 'Olive',
+                permissions: ['structure.view', 'sql.execute', 'data.export'],
+                state: { status: 'connected', connectedAt: null, lastActivityAt: null, serverVersion: null, encrypted: false },
+            } as unknown as ConnectionProfile,
+        ]);
+        api.rows.mockResolvedValue(page({ editing: { insert: false, update: false, delete: false, reason: 'This connection is shared with you read-only.' } }));
+        const wrapper = await mountActive();
+
+        expect(button(wrapper, 'Import').attributes('disabled')).toBeDefined();
+        expect(button(wrapper, 'Import').attributes('title')).toContain('Import data');
+        expect(button(wrapper, 'Export').exists()).toBe(true);
+    });
+
     it('shows why a table cannot be edited', async () => {
         api.rows.mockResolvedValue(page({ key: null, editing: { insert: false, update: false, delete: false, reason: 'Views are read-only.' } }));
         const wrapper = await mountActive();

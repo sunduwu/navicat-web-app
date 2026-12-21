@@ -120,7 +120,7 @@ class SchemaController extends Controller
     private function editor(Request $request, ConnectionProfile $connection): User
     {
         $user = $this->user($request, $connection);
-        Gate::authorize(Permission::ModifySchema->value);
+        Gate::authorize(Permission::ModifySchema->value, $connection);
 
         return $user;
     }

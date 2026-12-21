@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
 import {
     Check,
     ChevronFirst,
@@ -27,6 +26,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import FilterBar from '@/components/datagrid/FilterBar.vue';
 import TableDataGrid from '@/components/datagrid/TableDataGrid.vue';
 import { useContextMenu } from '@/composables/useContextMenu';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { dataParams, useObjectTabs } from '@/composables/useObjectTabs';
 import { useRowChanges, type RowRef } from '@/composables/useRowChanges';
@@ -49,7 +49,6 @@ const props = defineProps<{ tab: WorkspaceTab }>();
 
 const PAGE_SIZES = [100, 500, 1000, 5000];
 
-const page$ = usePage();
 const store = useConnectionsStore();
 const workspace = useWorkspaceStore();
 const messages = useMessagesStore();
@@ -63,8 +62,10 @@ const profile = computed(() => (params.value ? store.byId(params.value.connectio
 const location = computed<TableLocation | null>(() =>
     params.value ? { database: params.value.database, schema: params.value.schema, table: params.value.table } : null,
 );
-const canExport = computed(() => page$.props.auth.permissions.includes('data.export'));
-const importHintText = computed(() => closedFeatureHint(profile.value?.type, 'import') ?? importHint('table', page$.props.auth.permissions));
+// Phase 9A: what this user may do on this connection (its share, not only the role).
+const connectionPermissions = useConnectionPermissions(() => params.value?.connectionId);
+const canExport = computed(() => connectionPermissions.can('data.export'));
+const importHintText = computed(() => closedFeatureHint(profile.value?.type, 'import') ?? importHint('table', connectionPermissions.permissions.value));
 /** Why server exports are not offered on this engine (Oracle: core only), or undefined. */
 const serverExportHint = computed(() => closedFeatureHint(profile.value?.type, 'export') ?? undefined);
 

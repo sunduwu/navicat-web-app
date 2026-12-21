@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
 import { Ban, CircleCheck, CircleX, Download, FileDown, FileJson, LoaderCircle, Lock, Undo2 } from 'lucide-vue-next';
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useExportsStore } from '@/stores/exports';
 import type { QueryRun, ResultPart, RunScript, StatementResult } from '@/types/query';
 import { downloadText, toCsv, toJson } from '@/utils/resultFormat';
@@ -21,6 +21,8 @@ const props = defineProps<{
     script?: RunScript | null;
     /** Engine of the connection the run used: Oracle keeps its own commit model. */
     engine?: string | null;
+    /** The connection the run used: its share decides whether results may be exported. */
+    connectionId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -28,9 +30,9 @@ const emit = defineEmits<{
     reveal: [statement: StatementResult];
 }>();
 
-const page = usePage();
 const exports = useExportsStore();
-const canExport = computed(() => page.props.auth.permissions.includes('data.export'));
+const connection = useConnectionPermissions(() => props.connectionId ?? props.script?.connectionId ?? null);
+const canExport = computed(() => connection.can('data.export'));
 
 /** A result tab: a statement's first result set ("2"), or a further one of its batch ("2.1"). */
 interface ResultTab extends ResultPart {

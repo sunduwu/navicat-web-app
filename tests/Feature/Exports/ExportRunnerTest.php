@@ -39,6 +39,13 @@ class ExportRunnerTest extends ExportTestCase
         $this->app->when(ExportRunner::class)->needs(Closure::class)->give(fn (): Closure => fn (): float => $this->clock);
     }
 
+    private function revokedShare(): void
+    {
+        $owner = User::factory()->role(Role::DatabaseAdministrator)->create();
+        $this->profile->forceFill(['user_id' => $owner->id])->save();
+        // No share row for $this->user: the export's connection is someone else's now.
+    }
+
     private function runExport(DataExport $export): DataExport
     {
         $this->app->make(ExportRunner::class)->run($export->id);
@@ -111,7 +118,7 @@ class ExportRunnerTest extends ExportTestCase
      */
     public static function revocations(): array
     {
-        return ['inactive user' => ['inactive'], 'role' => ['role'], 'deleted profile' => ['profile'], 'query permission' => ['query'], 'other owner' => ['owner']];
+        return ['inactive user' => ['inactive'], 'role' => ['role'], 'deleted profile' => ['profile'], 'query permission' => ['query'], 'other owner' => ['owner'], 'share revoked' => ['share']];
     }
 
     #[DataProvider('revocations')]
@@ -123,6 +130,8 @@ class ExportRunnerTest extends ExportTestCase
             'role' => $this->user->forceFill(['role' => Role::ReadOnly])->save(),
             'profile' => $this->profile->delete(),
             'query' => Gate::before(static fn (User $user, string $ability): ?bool => $ability === 'sql.execute' ? false : null),
+            // Phase 9A: the export was started through a share that is then removed.
+            'share' => $this->revokedShare(),
             default => $this->profile->forceFill(['user_id' => User::factory()->create()->id])->save(),
         };
 

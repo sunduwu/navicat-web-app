@@ -147,7 +147,7 @@ final class ImportRunner
             : [Permission::ImportData, Permission::ModifyRecords, ...($plan->newTable !== null ? [Permission::ModifySchema] : [])];
 
         foreach ($needs as $permission) {
-            if (! $gate->allows($permission->value)) {
+            if (! $gate->allows($permission->value, $profile)) {
                 return false;
             }
         }

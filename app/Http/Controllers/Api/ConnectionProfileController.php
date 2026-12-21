@@ -9,6 +9,7 @@ use App\Http\Presenters\ConnectionProfilePresenter;
 use App\Http\Requests\Connections\SaveConnectionProfileRequest;
 use App\Models\ConnectionProfile;
 use App\Models\User;
+use App\Services\Access\ConnectionAccess;
 use App\Services\Database\ConnectionProfileService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,8 +32,8 @@ class ConnectionProfileController extends Controller
         Gate::authorize('viewAny', ConnectionProfile::class);
         $user = $this->user($request);
 
-        $profiles = ConnectionProfile::query()
-            ->where('user_id', $user->id)
+        $profiles = app(ConnectionAccess::class)->accessible($user)
+            ->with('user')
             ->orderByRaw('folder IS NULL, folder')
             ->orderBy('name')
             ->get();

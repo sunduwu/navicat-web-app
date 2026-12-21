@@ -175,6 +175,24 @@ describe('ConnectionDialog', () => {
         wrapper.unmount();
     });
 
+    it('asks for the password again when the server or user name of a saved connection changes', async () => {
+        const { wrapper } = await openDialog({});
+        api.update.mockResolvedValue(savedProfile as never);
+
+        await wrapper.find('#cd-host').setValue('evil.example.net');
+        await wrapper.find('form').trigger('submit');
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(api.update).not.toHaveBeenCalled();
+        expect(wrapper.text()).toContain('Type the password again: the server or user name changed.');
+
+        await wrapper.find('#cd-password').setValue('S3cret');
+        await wrapper.find('form').trigger('submit');
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(api.update).toHaveBeenCalledTimes(1);
+        wrapper.unmount();
+    });
+
     it('shows validation errors next to their fields', async () => {
         const { wrapper } = await openDialog();
         api.create.mockRejectedValue(new ApiError('Invalid', 'validation_failed', 422, { host: ['The host format is invalid.'] }));

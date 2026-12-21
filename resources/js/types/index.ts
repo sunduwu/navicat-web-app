@@ -17,7 +17,8 @@ export type PermissionValue =
     | 'data.export'
     | 'database.backup'
     | 'database.restore'
-    | 'users.manage';
+    | 'users.manage'
+    | 'audit.view';
 
 export interface AuthUser {
     id: number;
@@ -25,6 +26,25 @@ export interface AuthUser {
     email: string;
     role: RoleValue;
     roleLabel: string;
+    /** Phase 9A: a password typed by an administrator must be changed before anything else. */
+    mustChangePassword?: boolean;
+    passwordResetByAdmin?: boolean;
+}
+
+/** A user a connection is shared with (owner's view, Phase 9A). */
+export interface ConnectionShare {
+    userId: number;
+    name: string;
+    email: string;
+    active: boolean;
+    access: 'read' | 'write';
+    grantedAt: string | null;
+}
+
+export interface ShareCandidate {
+    id: number;
+    name: string;
+    email: string;
 }
 
 export interface AppSharedProps {
@@ -106,9 +126,18 @@ export interface ConnectionState {
  * A saved connection as the server presents it (ConnectionProfilePresenter).
  * Never contains the password: `hasPassword` only says whether one is saved.
  */
+/** How the user reaches a connection (Phase 9A): its owner, or a read-write or read-only share. */
+export type ConnectionAccess = 'owner' | 'write' | 'read';
+
 export interface ConnectionProfile {
     id: number;
     name: string;
+    /** Phase 9A: absent in payloads older than sharing. */
+    access?: ConnectionAccess | null;
+    /** The owner's name when the connection is shared with this user. */
+    ownerName?: string | null;
+    /** What this user may do on this connection: the role limited by the share. */
+    permissions?: string[];
     color: string | null;
     folder: string | null;
     type: string;

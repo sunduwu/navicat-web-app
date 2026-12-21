@@ -56,6 +56,8 @@ export interface ExplorerNode {
     color?: string | null;
     /** Secondary text shown dimmed to the right of the label (e.g. row count). */
     detail?: string;
+    /** Phase 9A: a connection another user shared (shown with a share mark). */
+    shared?: boolean;
     /** Connection nodes: live status indicator. */
     status?: 'connected' | 'disconnected' | 'busy' | 'error';
     /** Tooltip for the node (e.g. host and status). */

@@ -37,6 +37,16 @@ final class ConnectionProfileService
     /** Attributes that say which server is read, and as whom. */
     private const TARGET_FIELDS = ['type', 'host', 'port', 'username', 'file_path'];
 
+    /** Where a saved database password is sent (Phase 9A: changing one needs the password again). */
+    private const PASSWORD_TARGET = ['type', 'host', 'port', 'username'];
+
+    /** Where saved SSH secrets are sent. */
+    private const SSH_TARGET = ['ssh_host', 'ssh_port', 'ssh_username'];
+
+    public const PASSWORD_AGAIN = 'Type the password again: the server or user name changed.';
+
+    public const SSH_SECRET_AGAIN = 'Type the SSH password or key again: the SSH server or user name changed.';
+
     public function __construct(
         private readonly DatabaseConnectionManager $connections,
         private readonly DatabaseConnectionRegistry $registry,
@@ -87,6 +97,7 @@ final class ConnectionProfileService
 
         $changedCertificates = $this->applyCertificates($profile, $certificates);
         $changedSsh = $this->applySsh($profile, $ssh);
+        $this->assertSecretsFollowTarget($profile, $replacePassword, $ssh);
         $trusted = $this->trustHostKey($profile, $trustedFingerprint);
         $changedSsh = $trusted === null ? $changedSsh : array_values(array_unique([...$changedSsh, 'ssh_host_key']));
         $reconnectNeeded = $profile->isDirty([...self::CONNECTION_FIELDS, 'password']) || $changedCertificates !== [] || $changedSsh !== [];
@@ -189,6 +200,10 @@ final class ConnectionProfileService
      */
     public function testSettings(User $actor, array $settings, #[SensitiveParameter] ?string $password, ?ConnectionProfile $existing = null, #[SensitiveParameter] array $certificates = [], #[SensitiveParameter] array $ssh = [], ?string $trustedFingerprint = null): ConnectionTestResult
     {
+        if ($existing !== null) {
+            $this->assertTestKeepsTarget($existing, $settings, $password !== null, $ssh);
+        }
+
         if ($password === null && $existing !== null) {
             $password = $existing->password;
         }
@@ -385,6 +400,105 @@ final class ConnectionProfileService
         }
 
         return $changed;
+    }
+
+    /**
+     * A saved secret goes only where it was typed for. When the server, engine or user name
+     * changes, the password must be typed again (and the SSH secret when the SSH server or
+     * user changes); otherwise whoever edits a connection (a new owner after a transfer)
+     * could point it at their own server and receive the saved password.
+     *
+     * @param  array<string, bool|int|string|null>  $ssh
+     *
+     * @throws ValidationException
+     */
+    private function assertSecretsFollowTarget(ConnectionProfile $profile, bool $passwordGiven, #[SensitiveParameter] array $ssh): void
+    {
+        $hadPassword = is_string($profile->getRawOriginal('password')) && $profile->getRawOriginal('password') !== '';
+        // The SSH server decides where host:port leads, so a new or removed tunnel, or a
+        // different SSH server or user, is a new target for the database password too.
+        $tunnelMoved = $profile->isDirty('ssh_enabled')
+            || (($profile->ssh_enabled || (bool) $profile->getRawOriginal('ssh_enabled')) && $profile->isDirty(self::SSH_TARGET));
+        $errors = [];
+        if ($hadPassword && ! $passwordGiven && ($profile->isDirty(self::PASSWORD_TARGET) || $tunnelMoved)) {
+            $errors['password'] = self::PASSWORD_AGAIN;
+        }
+
+        $hadSshSecret = $this->rawFilled($profile->getRawOriginal('ssh_password')) || $this->rawFilled($profile->getRawOriginal('ssh_private_key'));
+        $sshSecretGiven = ($ssh['ssh_password'] ?? null) !== null || ($ssh['ssh_private_key'] ?? null) !== null;
+        if ($profile->ssh_enabled && $hadSshSecret && ! $sshSecretGiven && $profile->isDirty(self::SSH_TARGET)) {
+            $errors['ssh.password'] = self::SSH_SECRET_AGAIN;
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
+     * The same rule for "Test" with changed settings of a saved connection.
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, bool|int|string|null>  $ssh
+     *
+     * @throws ValidationException
+     */
+    private function assertTestKeepsTarget(ConnectionProfile $existing, array $settings, bool $passwordGiven, #[SensitiveParameter] array $ssh): void
+    {
+        $changed = static fn (mixed $new, mixed $old): bool => (string) ($new ?? '') !== (string) ($old ?? '');
+
+        $target = $changed($settings['type'] ?? null, $existing->type->value)
+            || $changed($settings['host'] ?? null, $existing->host)
+            || $changed($settings['port'] ?? null, $existing->port)
+            || $changed($settings['username'] ?? null, $existing->username)
+            || $this->tunnelMovedForTest($existing, $ssh);
+        $errors = [];
+        if (! $passwordGiven && $existing->hasPassword() && $target) {
+            $errors['password'] = self::PASSWORD_AGAIN;
+        }
+
+        $sshTarget = false;
+        foreach (self::SSH_TARGET as $field) {
+            $sshTarget = $sshTarget || (array_key_exists($field, $ssh) && $changed($ssh[$field], $existing->{$field}));
+        }
+        $sshSecretGiven = ($ssh['ssh_password'] ?? null) !== null || ($ssh['ssh_private_key'] ?? null) !== null;
+        $hadSshSecret = $existing->hasSshSecret('ssh_password') || $existing->hasSshSecret('ssh_private_key');
+        if ($sshTarget && $hadSshSecret && ! $sshSecretGiven) {
+            $errors['ssh.password'] = self::SSH_SECRET_AGAIN;
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
+     * Whether the tested settings use another tunnel than the saved connection (turned on or
+     * off, or a different SSH server, port or user while a tunnel is on).
+     *
+     * @param  array<string, bool|int|string|null>  $ssh
+     */
+    private function tunnelMovedForTest(ConnectionProfile $existing, #[SensitiveParameter] array $ssh): bool
+    {
+        $enabled = array_key_exists('ssh_enabled', $ssh) ? (bool) $ssh['ssh_enabled'] : $existing->ssh_enabled;
+        if ($enabled !== $existing->ssh_enabled) {
+            return true;
+        }
+        if (! $enabled) {
+            return false;
+        }
+        foreach (self::SSH_TARGET as $field) {
+            if (array_key_exists($field, $ssh) && (string) ($ssh[$field] ?? '') !== (string) ($existing->{$field} ?? '')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function rawFilled(mixed $raw): bool
+    {
+        return is_string($raw) && $raw !== '';
     }
 
     /**

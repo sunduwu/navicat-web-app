@@ -21,6 +21,19 @@ describe('ExplorerTree', () => {
         expect(items[0]!.attributes('aria-selected')).toBe('true');
     });
 
+    it('marks a connection shared by another user', () => {
+        const shared: ExplorerRow[] = [
+            { node: { id: 'conn:1', label: 'Prod', kind: 'connection', expandable: true, shared: true, detail: 'Shared by Ada · Read-only' }, depth: 0, expanded: false, loading: false, error: null, parentId: null },
+            { node: { id: 'conn:2', label: 'Mine', kind: 'connection', expandable: true }, depth: 0, expanded: false, loading: false, error: null, parentId: null },
+        ];
+        const wrapper = mount(ExplorerTree, { props: { rows: shared, selectedId: null } });
+        const items = wrapper.findAll('[role="treeitem"]');
+
+        expect(items[0]!.find('[data-testid="shared-mark"]').exists()).toBe(true);
+        expect(items[0]!.text()).toContain('Shared by Ada · Read-only');
+        expect(items[1]!.find('[data-testid="shared-mark"]').exists()).toBe(false);
+    });
+
     it('navigates with arrow keys and emits expand/collapse/open', async () => {
         const wrapper = mount(ExplorerTree, { props: { rows, selectedId: 'a' } });
         const tree = wrapper.find('[role="tree"]');

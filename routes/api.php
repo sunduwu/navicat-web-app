@@ -2,8 +2,13 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\Admin\AuditLogController;
+use App\Http\Controllers\Api\Admin\RolePermissionController;
+use App\Http\Controllers\Api\Admin\UserConnectionController;
+use App\Http\Controllers\Api\Admin\UserController;
 use App\Http\Controllers\Api\ConnectionProfileController;
 use App\Http\Controllers\Api\ConnectionSessionController;
+use App\Http\Controllers\Api\ConnectionShareController;
 use App\Http\Controllers\Api\ExplorerController;
 use App\Http\Controllers\Api\ExportController;
 use App\Http\Controllers\Api\ImportController;
@@ -18,6 +23,8 @@ use App\Models\DataExport;
 use App\Models\DataImport;
 use App\Models\QueryHistoryEntry;
 use App\Models\SavedQuery;
+use App\Models\User;
+use App\Services\Access\ConnectionAccess;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -32,12 +39,16 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
-// {connection} only resolves profiles owned by the current user; anything else is 404,
-// so the API does not reveal whether another user's connection id exists.
-Route::bind('connection', static fn (string $value): ConnectionProfile => ConnectionProfile::query()
-    ->whereKey(ctype_digit($value) ? (int) $value : 0)
-    ->where('user_id', Auth::id())
-    ->firstOrFail());
+// {connection} only resolves profiles the current user owns or that are shared with them;
+// anything else is 404, so the API does not reveal whether another user's connection id exists.
+Route::bind('connection', static function (string $value): ConnectionProfile {
+    $user = Auth::user();
+    abort_unless($user instanceof User, 404);
+
+    return app(ConnectionAccess::class)->accessible($user)
+        ->whereKey(ctype_digit($value) ? (int) $value : 0)
+        ->firstOrFail();
+});
 
 Route::bind('historyEntry', static fn (string $value): QueryHistoryEntry => QueryHistoryEntry::query()
     ->whereKey(ctype_digit($value) ? (int) $value : 0)
@@ -59,7 +70,32 @@ Route::bind('import', static fn (string $value): DataImport => DataImport::query
     ->where('user_id', Auth::id())
     ->firstOrFail());
 
-Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(function (): void {
+Route::middleware(['auth', 'auth.session', 'active', 'password.current'])->name('api.')->group(function (): void {
+    // Phase 9A: administration. Escalation rules are enforced by App\Services\Access\UserAdministration.
+    Route::prefix('admin')->name('admin.')->middleware('throttle:60,1')->group(function (): void {
+        Route::get('audit', [AuditLogController::class, 'index'])->middleware('can:audit.view')->name('audit.index');
+        // Readable by users.manage holders; the request lets only the Super Administrator save.
+        Route::get('roles', [RolePermissionController::class, 'index'])->middleware('can:users.manage')->name('roles.index');
+        Route::put('roles/{role}', [RolePermissionController::class, 'update'])->middleware('can:users.manage')->name('roles.update');
+    });
+
+    Route::prefix('admin')->name('admin.')->middleware(['can:users.manage', 'throttle:60,1'])->group(function (): void {
+        Route::get('users', [UserController::class, 'index'])->name('users.index');
+        Route::post('users', [UserController::class, 'store'])->name('users.store');
+        Route::put('users/{user}', [UserController::class, 'update'])->whereNumber('user')->name('users.update');
+        Route::post('users/{user}/deactivate', [UserController::class, 'deactivate'])->whereNumber('user')->name('users.deactivate');
+        Route::post('users/{user}/reactivate', [UserController::class, 'reactivate'])->whereNumber('user')->name('users.reactivate');
+        Route::post('users/{user}/password', [UserController::class, 'resetPassword'])->whereNumber('user')->name('users.password');
+        Route::get('roles/assignable', [UserController::class, 'assignableRoles'])->name('roles.assignable');
+
+        Route::prefix('users/{user}/connections')->whereNumber('user')->name('users.connections.')->group(function (): void {
+            Route::get('/', [UserConnectionController::class, 'index'])->name('index');
+            Route::put('{profile}/shares/{member}', [UserConnectionController::class, 'updateShare'])->whereNumber(['profile', 'member'])->name('shares.update');
+            Route::delete('{profile}/shares/{member}', [UserConnectionController::class, 'destroyShare'])->whereNumber(['profile', 'member'])->name('shares.destroy');
+            Route::post('{profile}/transfer', [UserConnectionController::class, 'transfer'])->whereNumber('profile')->name('transfer');
+        });
+    });
+
     Route::get('connections', [ConnectionProfileController::class, 'index'])->name('connections.index');
     Route::post('connections', [ConnectionProfileController::class, 'store'])->middleware('throttle:30,1')->name('connections.store');
 
@@ -74,6 +110,14 @@ Route::middleware(['auth', 'auth.session', 'active'])->name('api.')->group(funct
         Route::delete('/', [ConnectionProfileController::class, 'destroy'])->name('connections.destroy');
         Route::post('duplicate', [ConnectionProfileController::class, 'duplicate'])->middleware('throttle:30,1')->name('connections.duplicate');
         Route::delete('ssh-host-key', [ConnectionProfileController::class, 'forgetHostKey'])->middleware('throttle:30,1')->name('connections.forget-ssh-host-key');
+
+        // Phase 9A: the owner shares the connection with chosen users.
+        Route::middleware('throttle:30,1')->name('connections.shares.')->group(function (): void {
+            Route::get('shares', [ConnectionShareController::class, 'index'])->name('index');
+            Route::get('share-candidates', [ConnectionShareController::class, 'candidates'])->name('candidates');
+            Route::put('shares/{user}', [ConnectionShareController::class, 'update'])->whereNumber('user')->name('update');
+            Route::delete('shares/{user}', [ConnectionShareController::class, 'destroy'])->whereNumber('user')->name('destroy');
+        });
 
         Route::middleware('throttle:database-connect')->group(function (): void {
             Route::post('test', [ConnectionSessionController::class, 'test'])->name('connections.test');

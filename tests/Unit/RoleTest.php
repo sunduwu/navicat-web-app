@@ -17,25 +17,25 @@ class RoleTest extends TestCase
 
     public function test_read_only_can_only_view_structure(): void
     {
-        $this->assertSame([Permission::ViewStructure], Role::ReadOnly->permissions());
+        $this->assertSame([Permission::ViewStructure], Role::ReadOnly->defaultPermissions());
     }
 
     public function test_super_administrator_has_every_permission(): void
     {
-        $this->assertSame(Permission::cases(), Role::SuperAdministrator->permissions());
+        $this->assertSame(Permission::cases(), Role::SuperAdministrator->defaultPermissions());
     }
 
     public function test_only_administrators_manage_users(): void
     {
-        $this->assertTrue(Role::Administrator->can(Permission::ManageUsers));
-        $this->assertFalse(Role::DatabaseAdministrator->can(Permission::ManageUsers));
-        $this->assertFalse(Role::Developer->can(Permission::ManageUsers));
+        $this->assertTrue(in_array(Permission::ManageUsers, Role::Administrator->defaultPermissions(), true));
+        $this->assertFalse(in_array(Permission::ManageUsers, Role::DatabaseAdministrator->defaultPermissions(), true));
+        $this->assertFalse(in_array(Permission::ManageUsers, Role::Developer->defaultPermissions(), true));
     }
 
     public function test_developers_cannot_change_schemas_or_restore(): void
     {
-        $this->assertFalse(Role::Developer->can(Permission::ModifySchema));
-        $this->assertFalse(Role::Developer->can(Permission::RestoreDatabases));
+        $this->assertFalse(in_array(Permission::ModifySchema, Role::Developer->defaultPermissions(), true));
+        $this->assertFalse(in_array(Permission::RestoreDatabases, Role::Developer->defaultPermissions(), true));
     }
 
     public function test_every_role_has_a_label(): void

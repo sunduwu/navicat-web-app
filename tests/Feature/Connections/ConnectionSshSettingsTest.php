@@ -164,11 +164,12 @@ class ConnectionSshSettingsTest extends TestCase
         $this->actingAs($user)->putJson("/api/connections/{$id}", $this->payload())->assertOk()
             ->assertJsonPath('data.ssh.hostKey.algorithm', 'ssh-ed25519');
 
-        $this->actingAs($user)->putJson("/api/connections/{$id}", $this->payload(['port' => 2222]))->assertOk()
+        // Phase 9A: a changed SSH server needs its secret typed again.
+        $this->actingAs($user)->putJson("/api/connections/{$id}", $this->payload(['port' => 2222, 'password' => self::PASSWORD]))->assertOk()
             ->assertJsonPath('data.ssh.hostKey', null);
 
         DB::table('connection_profiles')->where('id', $id)->update(['ssh_host_key' => 'ssh-ed25519 AAAA', 'ssh_host_key_fingerprint' => 'SHA256:'.str_repeat('a', 43)]);
-        $this->actingAs($user)->putJson("/api/connections/{$id}", $this->payload(['port' => 2222, 'host' => 'other.example.com']))->assertOk()
+        $this->actingAs($user)->putJson("/api/connections/{$id}", $this->payload(['port' => 2222, 'host' => 'other.example.com', 'password' => self::PASSWORD]))->assertOk()
             ->assertJsonPath('data.ssh.hostKey', null);
     }
 

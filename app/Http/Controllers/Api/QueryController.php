@@ -44,7 +44,7 @@ class QueryController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User, 401);
         Gate::authorize('use', $connection);
-        Gate::authorize(Permission::ExecuteSql->value);
+        Gate::authorize(Permission::ExecuteSql->value, $connection);
 
         return $user;
     }

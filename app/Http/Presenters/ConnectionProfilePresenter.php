@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Presenters;
 
 use App\Data\Database\Connection\ConnectionTestResult;
+use App\Enums\ConnectionAccessLevel;
 use App\Enums\DatabaseObjectType;
 use App\Enums\DatabaseType;
+use App\Enums\Permission;
 use App\Models\ConnectionProfile;
 use App\Models\User;
+use App\Services\Access\ConnectionAccess;
 use App\Services\Database\DatabaseConnectionRegistry;
 
 /**
@@ -19,18 +22,29 @@ use App\Services\Database\DatabaseConnectionRegistry;
  */
 final class ConnectionProfilePresenter
 {
-    public function __construct(private readonly DatabaseConnectionRegistry $registry) {}
+    public function __construct(
+        private readonly DatabaseConnectionRegistry $registry,
+        private readonly ConnectionAccess $access,
+    ) {}
 
     /**
      * @return array<string, mixed>
      */
     public function present(User $user, ConnectionProfile $profile): array
     {
+        $level = $this->access->level($user, $profile);
+        $shared = $level !== null && $level !== ConnectionAccessLevel::Owner;
+
         return [
             'id' => $profile->id,
             'name' => $profile->name,
             'color' => $profile->color,
-            'folder' => $profile->folder,
+            // The owner's folders are theirs: a shared connection is grouped apart by the UI.
+            'folder' => $shared ? null : $profile->folder,
+            // Phase 9A: how this user reaches the connection and what they may do on it.
+            'access' => $level?->value,
+            'ownerName' => $shared ? $profile->user->name : null,
+            'permissions' => array_map(static fn (Permission $p): string => $p->value, $this->access->permissions($user, $profile)),
             'type' => $profile->type->value,
             'engineLabel' => $profile->type->label(),
             // Explorer: whether databases contain schemas (PostgreSQL) or objects directly.

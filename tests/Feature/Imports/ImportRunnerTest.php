@@ -20,7 +20,9 @@ use App\Enums\ImportValueKind;
 use App\Enums\Role;
 use App\Exceptions\Database\QueryExecutionException;
 use App\Jobs\RunImport;
+use App\Models\ConnectionShare;
 use App\Models\DataImport;
+use App\Models\User;
 use App\Services\Import\ImportRunner;
 use App\Services\Import\ImportStorage;
 use Closure;
@@ -353,6 +355,21 @@ final class ImportRunnerTest extends ImportTestCase
         $this->assertSame([ImportStatus::Failed, 'access_revoked'], [$import->status, $import->error_code]);
         $this->assertSame([], FakeDriver::$log);
         $this->assertFalse(Storage::disk('imports')->exists('f'.$import->id));
+    }
+
+    public function test_a_read_share_cannot_import_and_a_write_share_can(): void
+    {
+        $owner = User::factory()->role(Role::DatabaseAdministrator)->create();
+        $this->profile->forceFill(['user_id' => $owner->id])->save();
+        ConnectionShare::query()->insert(['connection_profile_id' => $this->profile->id, 'user_id' => $this->user->id, 'access' => 'read', 'created_at' => now(), 'updated_at' => now()]);
+
+        $import = $this->runImport($this->queued(self::csv(2)));
+
+        $this->assertSame([ImportStatus::Failed, 'access_revoked'], [$import->status, $import->error_code]);
+        $this->assertSame([], FakeDriver::$log);
+
+        ConnectionShare::query()->update(['access' => 'write']);
+        $this->assertSame(ImportStatus::Completed, $this->runImport($this->queued(self::csv(2)))->status);
     }
 
     public function test_a_deactivated_user_cannot_import(): void

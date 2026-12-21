@@ -7,8 +7,9 @@
  * Phase 6B turns 'definition' into the object editor (views and materialized views
  * too) and adds 'new-object' (a view, routine or trigger that does not exist yet).
  * Phase 7A adds 'exports' (the user's background exports); 7B 'imports'.
+ * Phase 9A adds the administration tabs: 'users', 'roles' and 'audit'.
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports', 'users', 'roles', 'audit'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

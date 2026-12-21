@@ -110,7 +110,7 @@ onBeforeUnmount(() => clearInterval(timer));
             </button>
         </form>
         <div v-if="run || requestError || running" class="h-64 min-h-0 border-t border-line">
-            <QueryResults :run="run" :request-error="requestError" :running="running" :elapsed-ms="elapsedMs" :export-name="location.name ?? 'routine'" />
+            <QueryResults :run="run" :request-error="requestError" :running="running" :elapsed-ms="elapsedMs" :export-name="location.name ?? 'routine'" :connection-id="location.connectionId" />
         </div>
     </div>
 </template>

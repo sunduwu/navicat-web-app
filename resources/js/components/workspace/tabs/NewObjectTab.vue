@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
 import { FilePlus2, LoaderCircle, Plug, TriangleAlert } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import ObjectEditor from '@/components/objects/ObjectEditor.vue';
 import { newObjectParams, useObjectTabs } from '@/composables/useObjectTabs';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { ApiError } from '@/services/http';
 import { objectApi } from '@/services/objects';
@@ -18,7 +18,6 @@ import { objectTemplate } from '@/utils/objectTemplates';
 /** The object editor for a view, routine or trigger that does not exist yet. */
 const props = defineProps<{ tab: WorkspaceTab }>();
 
-const page = usePage();
 const store = useConnectionsStore();
 const workspace = useWorkspaceStore();
 const layout = useLayoutStore();
@@ -29,7 +28,8 @@ const profile = computed(() => (params.value ? store.byId(params.value.connectio
 const location = computed<ObjectLocation | null>(() =>
     params.value ? { connectionId: params.value.connectionId, database: params.value.database, schema: params.value.schema, kind: params.value.kind, name: null, table: params.value.table, lookupName: null } : null,
 );
-const permissions = computed<string[]>(() => page.props.auth?.permissions ?? []);
+// Phase 9A: the connection's own permissions.
+const permissions = useConnectionPermissions(() => params.value?.connectionId).permissions;
 const info = ref<ObjectEditorInfo | null>(null);
 const template = ref('');
 const error = ref<{ code: string; message: string } | null>(null);

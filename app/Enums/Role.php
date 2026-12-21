@@ -7,8 +7,9 @@ namespace App\Enums;
 /**
  * Application roles. Read-only is the default for newly configured users (CLAUDE.md §13.10).
  *
- * Phase 1 uses a static role → permission map; Phase 9 will make permissions configurable
- * per user/role in the application database without changing the Gate ability names.
+ * defaultPermissions() is the map a fresh install starts from. The live map is stored in the
+ * role_permissions table and read through App\Services\Access\RolePermissions (Phase 9A);
+ * the Super Administrator always has every permission and is never stored.
  */
 enum Role: string
 {
@@ -35,9 +36,11 @@ enum Role: string
     }
 
     /**
+     * The permissions a role starts with on a fresh install.
+     *
      * @return list<Permission>
      */
-    public function permissions(): array
+    public function defaultPermissions(): array
     {
         return match ($this) {
             self::SuperAdministrator => Permission::cases(),
@@ -52,6 +55,7 @@ enum Role: string
                 Permission::BackupDatabases,
                 Permission::RestoreDatabases,
                 Permission::ManageUsers,
+                Permission::ViewAuditLog,
             ],
             self::DatabaseAdministrator => [
                 Permission::ManageConnections,
@@ -74,10 +78,5 @@ enum Role: string
                 Permission::ViewStructure,
             ],
         };
-    }
-
-    public function can(Permission $permission): bool
-    {
-        return in_array($permission, $this->permissions(), true);
     }
 }

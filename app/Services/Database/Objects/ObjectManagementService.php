@@ -288,7 +288,8 @@ final class ObjectManagementService
         }
 
         // As in the SQL editor: without a modify permission, statements run read-only.
-        $readOnly = ! $user->hasPermission(Permission::ModifyRecords) && ! $user->hasPermission(Permission::ModifySchema);
+        // Read-only unless the user may modify on this connection (a read share never may).
+        $readOnly = ! $user->can(Permission::ModifyRecords->value, $profile) && ! $user->can(Permission::ModifySchema->value, $profile);
         $options = $this->connections->queryOptions(null, null, $readOnly, $this->configs->fromProfile($profile));
         $started = hrtime(true);
 

@@ -15,6 +15,7 @@ import {
     RefreshCw,
     RotateCw,
     Search,
+    Share2,
     SquarePlus,
     SquareTerminal,
     Table2,
@@ -27,6 +28,7 @@ import {
 import { computed, nextTick, ref, toRef, watch } from 'vue';
 import ConfirmDeleteConnectionDialog from '@/components/dialogs/ConfirmDeleteConnectionDialog.vue';
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue';
+import ShareConnectionDialog from '@/components/dialogs/ShareConnectionDialog.vue';
 import TableActionDialog from '@/components/dialogs/TableActionDialog.vue';
 import MaintenanceDialog from '@/components/objects/MaintenanceDialog.vue';
 import ObjectActionDialog from '@/components/objects/ObjectActionDialog.vue';
@@ -34,6 +36,8 @@ import EngineStatusList from '@/components/explorer/EngineStatusList.vue';
 import ExplorerSearchResults from '@/components/explorer/ExplorerSearchResults.vue';
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue';
 import { useAppCommands } from '@/composables/useAppCommands';
+import { profileCan } from '@/composables/useConnectionPermissions';
+import { isShared, sharedDetail, sortWithSharedLast } from '@/utils/connectionSharing';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useExplorerTree } from '@/composables/useExplorerTree';
 import { useObjectTabs } from '@/composables/useObjectTabs';
@@ -84,10 +88,16 @@ const { openStructure, openData, openObject, openNewTable, openDefinition, openN
 const { openQuery } = useQueryTabs();
 
 const canManage = computed(() => page.props.auth.permissions.includes('connections.manage'));
-const canExecuteSql = computed(() => page.props.auth.permissions.includes('sql.execute'));
-const canModifySchema = computed(() => page.props.auth.permissions.includes('schema.modify'));
-const canExport = computed(() => page.props.auth.permissions.includes('data.export'));
-const schemaHint = computed(() => (canModifySchema.value ? undefined : 'Requires the “Modify schemas” permission'));
+/** Phase 9A: a permission on a connection (its share), else the account's until it is known. */
+const canOn = (connectionId: number | undefined, permission: string): boolean =>
+    profileCan(connectionId === undefined ? undefined : store.byId(connectionId), page.props.auth.permissions, permission);
+const permissionsOn = (connectionId: number | undefined): string[] => {
+    const profile = connectionId === undefined ? undefined : store.byId(connectionId);
+
+    return Array.isArray(profile?.permissions) ? profile.permissions : page.props.auth.permissions;
+};
+const schemaHint = (node: ExplorerNode): string | undefined =>
+    canOn(node.location?.connectionId, 'schema.modify') ? undefined : 'Requires the “Modify schemas” permission';
 
 /** The table rename / truncate / drop dialog, when open. */
 const tableAction = ref<{ action: TableActionKind; engine: string; location: { connectionId: number; database: string; schema: string | null; table: string } } | null>(
@@ -154,8 +164,8 @@ function objectItems(node: ExplorerNode): MenuEntry[] {
     const entries = objectMenuEntries(node, {
         info: editorInfo(node),
         supportsSchemas: profile?.supportsSchemas ?? false,
-        canModify: canModifySchema.value,
-        canExecute: canExecuteSql.value,
+        canModify: canOn(profile?.id, 'schema.modify'),
+        canExecute: canOn(profile?.id, 'sql.execute'),
         newObject: openNewObject,
         openEditor: (target) => target.location && openDefinition(target.location),
         objectAction: (action, location) => (objectAction.value = { action, location }),
@@ -175,7 +185,7 @@ function tableActionItems(node: ExplorerNode): MenuEntry[] {
 
     const target = { connectionId: location.connectionId, database: location.database, schema: location.schema ?? null, table: location.object };
     const open = (action: TableActionKind) => (tableAction.value = { action, engine: profile.type, location: target });
-    const unavailable = closedHint(node, 'designer') ?? schemaHint.value;
+    const unavailable = closedHint(node, 'designer') ?? schemaHint(node);
 
     return [
         { type: 'separator' },
@@ -200,7 +210,7 @@ function newTableItems(node: ExplorerNode): MenuEntry[] {
             id: 'node-new-table',
             label: 'New Table…',
             icon: SquarePlus,
-            unavailable: closedHint(node, 'designer') ?? schemaHint.value,
+            unavailable: closedHint(node, 'designer') ?? schemaHint(node),
             action: () => openNewTable({ connectionId: location.connectionId, database: location.database!, schema: location.schema ?? null }),
         },
     ];
@@ -213,7 +223,7 @@ function exportItems(node: ExplorerNode): MenuEntry[] {
 
     return exportMenuEntries(node, {
         supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
-        canExport: canExport.value,
+        canExport: canOn(ownerOf(node)?.id, 'data.export'),
         open: exports.openDialog,
     });
 }
@@ -225,7 +235,7 @@ function importItems(node: ExplorerNode): MenuEntry[] {
 
     return importMenuEntries(node, {
         supportsSchemas: ownerOf(node)?.supportsSchemas ?? false,
-        permissions: page.props.auth.permissions,
+        permissions: permissionsOn(ownerOf(node)?.id),
         open: imports.openWizard,
     });
 }
@@ -237,7 +247,7 @@ function newQueryItem(location: ExplorerLocation): MenuEntry {
         id: 'node-new-query',
         label: 'New Query',
         icon: SquareTerminal,
-        unavailable: canExecuteSql.value ? undefined : 'Requires the “Execute SQL” permission',
+        unavailable: canOn(location.connectionId, 'sql.execute') ? undefined : 'Requires the “Execute SQL” permission',
         action: () => openQuery({ connectionId: location.connectionId, database: location.database ?? null }),
     };
 }
@@ -268,11 +278,13 @@ function describe(profile: ConnectionProfile): string {
           ? `Last error: ${profile.lastError.message ?? profile.lastError.code}`
           : 'Not connected';
 
-    return `${profile.engineLabel} · ${target}\n${status}`;
+    const shared = isShared(profile) ? `\n${sharedDetail(profile)}` : '';
+
+    return `${profile.engineLabel} · ${target}\n${status}${shared}`;
 }
 
 const roots = computed<ExplorerNode[]>(() =>
-    store.sorted.map((profile) => ({
+    sortWithSharedLast(store.sorted).map((profile) => ({
         id: nodeId(profile),
         label: profile.name,
         kind: 'connection',
@@ -280,7 +292,8 @@ const roots = computed<ExplorerNode[]>(() =>
         engine: profile.type,
         color: profile.color,
         location: { connectionId: profile.id },
-        detail: profile.folder ?? undefined,
+        detail: sharedDetail(profile),
+        shared: isShared(profile),
         title: describe(profile),
         status: store.busy[profile.id]
             ? 'busy'
@@ -422,6 +435,9 @@ async function refresh(): Promise<void> {
     }
 }
 
+/** Phase 9A: the connection whose share dialog is open. */
+const sharing = ref<ConnectionProfile | null>(null);
+
 function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
     const busy = store.busy[profile.id] !== undefined;
     const connected = profile.state.status === 'connected';
@@ -441,10 +457,16 @@ function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
             : { type: 'item', id: 'conn-connect', label: 'Connect', icon: Plug, disabled: busy, action: () => void store.connect(profile.id) },
         { type: 'item', id: 'conn-reconnect', label: 'Reconnect', icon: RotateCw, disabled: busy, action: () => void store.reconnect(profile.id) },
         { type: 'item', id: 'conn-test', label: 'Test Connection', icon: PlugZap, disabled: busy, action: () => void store.test(profile.id) },
-        { type: 'separator' },
-        { type: 'item', id: 'conn-edit', label: 'Edit Connection…', icon: Pencil, unavailable: manageHint, disabled: busy, action: () => store.openEdit(profile.id) },
-        { type: 'item', id: 'conn-duplicate', label: 'Duplicate', icon: CopyPlus, unavailable: manageHint, disabled: busy, action: () => void store.duplicate(profile.id) },
-        { type: 'item', id: 'conn-delete', label: 'Delete', icon: Trash2, danger: true, unavailable: manageHint, disabled: busy, action: () => (store.pendingDelete = profile) },
+        // Phase 9A: only the owner edits, copies, shares or deletes a connection.
+        ...(isShared(profile)
+            ? []
+            : ([
+                  { type: 'separator' },
+                  { type: 'item', id: 'conn-edit', label: 'Edit Connection…', icon: Pencil, unavailable: manageHint, disabled: busy, action: () => store.openEdit(profile.id) },
+                  { type: 'item', id: 'conn-duplicate', label: 'Duplicate', icon: CopyPlus, unavailable: manageHint, disabled: busy, action: () => void store.duplicate(profile.id) },
+                  { type: 'item', id: 'conn-share', label: 'Share…', icon: Share2, unavailable: manageHint, disabled: busy, action: () => (sharing.value = profile) },
+                  { type: 'item', id: 'conn-delete', label: 'Delete', icon: Trash2, danger: true, unavailable: manageHint, disabled: busy, action: () => (store.pendingDelete = profile) },
+              ] as MenuEntry[])),
     ];
 }
 
@@ -797,6 +819,7 @@ function openHit(hit: SearchHit): void {
 
         <ConnectionDialog :engines="engines" />
         <ConfirmDeleteConnectionDialog />
+        <ShareConnectionDialog v-if="sharing" :connection="sharing" @close="sharing = null" />
         <TableActionDialog
             v-if="tableAction"
             :action="tableAction.action"

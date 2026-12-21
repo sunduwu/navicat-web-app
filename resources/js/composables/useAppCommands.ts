@@ -16,8 +16,10 @@ import {
     Moon,
     PanelBottom,
     PanelLeft,
+    ScrollText,
     Search,
     Settings,
+    ShieldCheck,
     SquareTerminal,
     Sun,
     Table2,
@@ -97,7 +99,16 @@ export function useAppCommands() {
     const permissions: string[] = page.props.auth?.permissions ?? [];
     const canExport = permissions.includes('data.export');
     const canImport = permissions.includes('data.import');
+    const canManageUsers = permissions.includes('users.manage');
+    const canViewAudit = permissions.includes('audit.view');
     const { openQuery } = useQueryTabs();
+
+    /** A connection's effective permissions (Phase 9A), else the account's. */
+    function permissionsOn(connectionId: number): string[] {
+        const profile = connections.byId(connectionId);
+
+        return Array.isArray(profile?.permissions) ? profile.permissions : permissions;
+    }
 
     /** What the explorer's selection exports, while its connection is open. */
     const wizardTarget = computed<ExportTarget | null>(() => {
@@ -156,9 +167,11 @@ export function useAppCommands() {
                 }
 
                 const target = importTarget.value;
+                // Phase 9A: the target connection's own permissions (its share).
+                const onTarget = target ? permissionsOn(target.connectionId) : permissions;
 
                 return target
-                    ? importHint(target.kind, permissions)
+                    ? importHint(target.kind, onTarget)
                     : 'Select a table, or the place of its tables (a database or schema), of an open connection in the explorer first';
             },
             run: () => importTarget.value && imports.openWizard(importTarget.value),
@@ -170,6 +183,9 @@ export function useAppCommands() {
             /** A getter: it depends on what is selected in the explorer. */
             get unavailable(): string | undefined {
                 if (!canExport) {
+                    return EXPORT_HINT;
+                }
+                if (wizardTarget.value && !permissionsOn(wizardTarget.value.connectionId).includes('data.export')) {
                     return EXPORT_HINT;
                 }
 
@@ -193,7 +209,28 @@ export function useAppCommands() {
         } as AppCommand,
         backup: { id: 'backup', label: 'Backup…', icon: HardDrive, unavailable: phase(9) },
         restore: { id: 'restore', label: 'Restore…', icon: ArchiveRestore, unavailable: phase(9) },
-        userManagement: { id: 'users', label: 'User Management', icon: Users, unavailable: phase(9) },
+        // Phase 9A: administration tabs.
+        userManagement: {
+            id: 'users',
+            label: 'Users…',
+            icon: Users,
+            unavailable: canManageUsers ? undefined : 'Requires the “Manage users” permission',
+            run: canManageUsers ? () => workspace.open('users') : undefined,
+        } as AppCommand,
+        openRoles: {
+            id: 'roles',
+            label: 'Roles & Permissions…',
+            icon: ShieldCheck,
+            unavailable: canManageUsers ? undefined : 'Requires the “Manage users” permission',
+            run: canManageUsers ? () => workspace.open('roles') : undefined,
+        } as AppCommand,
+        openAudit: {
+            id: 'audit',
+            label: 'Audit Log…',
+            icon: ScrollText,
+            unavailable: canViewAudit ? undefined : 'Requires the “View audit log” permission',
+            run: canViewAudit ? () => workspace.open('audit') : undefined,
+        } as AppCommand,
 
         openWelcome: { id: 'open-welcome', label: 'Welcome', icon: Info, run: () => workspace.open('welcome') },
         openEngines: {
@@ -337,10 +374,18 @@ export function useAppCommands() {
                 { type: 'separator' },
                 item(commands.backup),
                 item(commands.restore),
-                { type: 'separator' },
-                item(commands.userManagement),
             ],
         },
+        // Phase 9A: shown to users who may manage users or read the audit log.
+        ...(canManageUsers || canViewAudit
+            ? [
+                  {
+                      id: 'administration',
+                      label: 'Administration',
+                      items: [item(commands.userManagement), item(commands.openRoles), { type: 'separator' } as const, item(commands.openAudit)],
+                  } as MenuDefinition,
+              ]
+            : []),
         {
             id: 'window',
             label: 'Window',

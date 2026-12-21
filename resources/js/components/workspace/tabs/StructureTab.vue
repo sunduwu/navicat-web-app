@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
 import { Eye, KeyRound, Link2, LoaderCircle, Plug, RefreshCw, Rows3, Table2, TriangleAlert } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import TableDesigner from '@/components/designer/TableDesigner.vue';
 import { structureParams, useObjectTabs } from '@/composables/useObjectTabs';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { explorerApi } from '@/services/explorer';
 import { ApiError } from '@/services/http';
@@ -24,19 +24,20 @@ type Section = 'columns' | 'indexes' | 'foreignKeys';
 const store = useConnectionsStore();
 const workspace = useWorkspaceStore();
 const layout = useLayoutStore();
-const page$ = usePage();
 const { openStructure, openData } = useObjectTabs();
 
 const params = computed(() => structureParams(props.tab.params));
 const profile = computed(() => (params.value ? store.byId(params.value.connectionId) : undefined));
+// Phase 9A: what this user may do on this connection (a read share never designs).
+const connectionPermissions = useConnectionPermissions(() => params.value?.connectionId);
 
 const structure = ref<TableStructure | null>(null);
 /** Engines without a designer (Oracle, core only) show the read-only structure instead. */
 const designerClosed = computed(() =>
-    page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table' ? closedFeatureHint(profile.value?.type, 'designer') : null,
+    connectionPermissions.can('schema.modify') && params.value?.objectKind === 'table' ? closedFeatureHint(profile.value?.type, 'designer') : null,
 );
 /** Tables of users who may change the schema open in the table designer. */
-const canDesign = computed(() => page$.props.auth.permissions.includes('schema.modify') && params.value?.objectKind === 'table' && designerClosed.value === null);
+const canDesign = computed(() => connectionPermissions.can('schema.modify') && params.value?.objectKind === 'table' && designerClosed.value === null);
 const design = ref<TableDefinitionRead | null>(null);
 // Exposed refs are unwrapped on the component instance: `dirty` is a plain boolean here.
 const designer = ref<{ dirty: boolean } | null>(null);

@@ -15,6 +15,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import QueryResults from '@/components/editor/QueryResults.vue';
 import QuerySidePanel from '@/components/editor/QuerySidePanel.vue';
+import { useConnectionPermissions } from '@/composables/useConnectionPermissions';
 import { useLoadWhenActive } from '@/composables/useLoadWhenActive';
 import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useResizable } from '@/composables/useResizable';
@@ -51,7 +52,9 @@ const database = computed(() => params.value.database);
 const profile = computed(() => (connectionId.value !== null ? connections.byId(connectionId.value) : undefined));
 const connected = computed(() => profile.value?.state.status === 'connected');
 
-const permissions = computed(() => page.props.auth.permissions);
+// Phase 9A: the connection's own permissions (a read share runs SQL read-only).
+const connectionPermissions = useConnectionPermissions(connectionId);
+const permissions = connectionPermissions.permissions;
 /** Without records.modify and schema.modify the server runs statements read-only. */
 const readOnly = computed(() => !permissions.value.includes('records.modify') && !permissions.value.includes('schema.modify'));
 const limits = computed(() => page.props.editor);
@@ -856,6 +859,7 @@ const results = useResizable({ storageKey: 'dbstudio.query.resultsHeight', initi
                         :export-name="tab.title"
                         :script="exportScript"
                         :engine="profile?.type ?? null"
+                        :connection-id="connectionId"
                         @reveal="reveal"
                     />
                 </div>

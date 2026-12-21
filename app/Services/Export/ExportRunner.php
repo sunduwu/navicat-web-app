@@ -124,8 +124,8 @@ final class ExportRunner
 
         return $user->is_active
             && $gate->allows('use', $profile)
-            && $gate->allows(Permission::ExportData->value)
-            && ($export->source_kind !== ExportSourceKind::Query || $gate->allows(Permission::ExecuteSql->value));
+            && $gate->allows(Permission::ExportData->value, $profile)
+            && ($export->source_kind !== ExportSourceKind::Query || $gate->allows(Permission::ExecuteSql->value, $profile));
     }
 
     private function fail(DataExport $export, Throwable $exception, ?ConnectionConfig $config): void

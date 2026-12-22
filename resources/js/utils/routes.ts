@@ -61,6 +61,7 @@ export const routes = {
         cancelRestore: (id: string) => `/restores/${encodeURIComponent(id)}/cancel`,
         createBackupSchedule: (id: number) => `/connections/${encodeURIComponent(String(id))}/backup-schedules`,
         backupSchedules: () => '/backup-schedules',
+        monitor: (id: number, path: string) => `/connections/${encodeURIComponent(String(id))}/monitor/${path}`,
         backupSchedule: (id: number) => `/backup-schedules/${encodeURIComponent(String(id))}`,
     },
 } as const;

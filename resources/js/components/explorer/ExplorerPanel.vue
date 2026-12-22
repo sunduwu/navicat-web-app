@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
 import {
+    Activity,
     ArchiveRestore,
     Cable,
     CalendarClock,
@@ -43,7 +44,7 @@ import { profileCan } from '@/composables/useConnectionPermissions';
 import { isShared, sharedDetail, sortWithSharedLast } from '@/utils/connectionSharing';
 import { useContextMenu } from '@/composables/useContextMenu';
 import { useExplorerTree } from '@/composables/useExplorerTree';
-import { useObjectTabs } from '@/composables/useObjectTabs';
+import { openMonitor, useObjectTabs } from '@/composables/useObjectTabs';
 import { useQueryTabs } from '@/composables/useQueryTabs';
 import { explorerApi } from '@/services/explorer';
 import { objectApi } from '@/services/objects';
@@ -62,6 +63,7 @@ import type { MaintenanceAction, ObjectAction, ObjectEditorInfo, ObjectLocation 
 import type { TableActionKind } from '@/types/schema';
 import { BACKUP_HINT, backupHint } from '@/utils/backups';
 import { closedFeatureHint } from '@/utils/engines';
+import { monitorHint } from '@/utils/monitor';
 import {
     connectionNodeId,
     databaseNodes,
@@ -497,6 +499,8 @@ function connectionMenu(profile: ConnectionProfile): MenuEntry[] {
             : { type: 'item', id: 'conn-connect', label: 'Connect', icon: Plug, disabled: busy, action: () => void store.connect(profile.id) },
         { type: 'item', id: 'conn-reconnect', label: 'Reconnect', icon: RotateCw, disabled: busy, action: () => void store.reconnect(profile.id) },
         { type: 'item', id: 'conn-test', label: 'Test Connection', icon: PlugZap, disabled: busy, action: () => void store.test(profile.id) },
+        // Phase 9C: a closed connection is opened from the tab.
+        { type: 'item', id: 'conn-monitor', label: 'Server Monitor…', icon: Activity, unavailable: monitorHint(profile, props.engines, page.props.auth?.permissions ?? []), action: () => openMonitor(profile) },
         // Phase 9A: only the owner edits, copies, shares or deletes a connection.
         ...(isShared(profile)
             ? []

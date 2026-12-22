@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Drivers\MySQL;
 
+use App\Contracts\Database\ServerMonitorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\DriverCapabilities;
 use App\Data\Database\Metadata\ColumnInfo;
@@ -47,12 +48,13 @@ use Throwable;
  * Read-only statements use SET SESSION TRANSACTION READ ONLY, which blocks DML and DDL.
  * (START TRANSACTION READ ONLY does not stop DDL: DDL commits implicitly first.)
  */
-class MySqlDriver extends AbstractPdoDriver
+class MySqlDriver extends AbstractPdoDriver implements ServerMonitorInterface
 {
     use MySqlObjectEditing;
     use MySqlRowExport;
     use MySqlRowImport;
     use MySqlSchemaEditing;
+    use MySqlServerMonitor;
 
     /** System schemas hidden by default in the explorer. */
     protected const SYSTEM_DATABASES = ['information_schema', 'mysql', 'performance_schema', 'sys'];
@@ -87,6 +89,7 @@ class MySqlDriver extends AbstractPdoDriver
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
             DriverFeature::DataImport,
+            DriverFeature::ServerMonitoring,
         ];
 
         if ($this->isMariaDb && $this->serverVersionAtLeast('10.3.0')) {

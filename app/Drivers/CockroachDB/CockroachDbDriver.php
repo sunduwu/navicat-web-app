@@ -57,6 +57,7 @@ use PDOException;
 class CockroachDbDriver extends PostgreSqlDriver
 {
     use CockroachDbDataTransfer;
+    use CockroachDbServerMonitor;
 
     /** Oldest supported release (major, minor). */
     private const MINIMUM = [24, 1];

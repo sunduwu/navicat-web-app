@@ -51,6 +51,7 @@ class SqlServerDriverTest extends NetworkDriverIntegrationTestCase
     use RoutineRunIntegration;
     use RowExportIntegration;
     use RowImportIntegration;
+    use ServerMonitorIntegration;
     use SqlExportIntegration;
 
     private const READ_ONLY_REFUSAL = 'SQL Server cannot run a statement in read-only mode. Running SQL here needs the Modify records or Modify schemas permission.';
@@ -65,6 +66,11 @@ class SqlServerDriverTest extends NetworkDriverIntegrationTestCase
     protected function envPrefix(): string
     {
         return 'DB_IT_SQLSRV';
+    }
+
+    protected function unknownSessionId(): string
+    {
+        return '32000:1700000000000';
     }
 
     protected function requiredExtension(): string

@@ -56,6 +56,8 @@ enum Role: string
                 Permission::RestoreDatabases,
                 Permission::ManageUsers,
                 Permission::ViewAuditLog,
+                Permission::MonitorServers,
+                Permission::KillSessions,
             ],
             self::DatabaseAdministrator => [
                 Permission::ManageConnections,
@@ -67,6 +69,8 @@ enum Role: string
                 Permission::ExportData,
                 Permission::BackupDatabases,
                 Permission::RestoreDatabases,
+                Permission::MonitorServers,
+                Permission::KillSessions,
             ],
             self::Developer => [
                 Permission::ViewStructure,

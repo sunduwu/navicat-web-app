@@ -31,6 +31,7 @@ use App\Services\Database\DriverRegistry;
 use App\Services\Database\EngineCatalog;
 use App\Services\Database\MetadataCache;
 use App\Services\Database\QueryRunRegistry;
+use App\Services\Database\ServerMonitorService;
 use App\Services\Database\Ssh\SshHostKeyScanner;
 use App\Services\Database\Ssh\SshTunnelFactory;
 use App\Services\Export\ExportWorkerMonitor;
@@ -99,6 +100,9 @@ class DatabaseDriverServiceProvider extends ServiceProvider
             $app->make(Filesystem::class),
             (string) $this->config($app)->get('backups.path', storage_path('app/backups')),
         ));
+
+        // Phase 9C: keys the fingerprints of the queries the server monitor shows.
+        $this->app->when(ServerMonitorService::class)->needs('$key')->give(fn (Application $app): string => (string) $this->config($app)->get('app.key'));
 
         $this->app->singleton(HostResolverInterface::class, DnsHostResolver::class);
 

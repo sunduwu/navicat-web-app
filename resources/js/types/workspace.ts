@@ -8,8 +8,9 @@
  * too) and adds 'new-object' (a view, routine or trigger that does not exist yet).
  * Phase 7A adds 'exports' (the user's background exports); 7B 'imports'.
  * Phase 9A adds the administration tabs: 'users', 'roles' and 'audit'.
+ * Phase 9C adds 'monitor' (what runs on one connection's server), one per connection.
  */
-export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports', 'users', 'roles', 'audit', 'backups'] as const;
+export const TAB_KINDS = ['welcome', 'engines', 'shortcuts', 'settings', 'structure', 'definition', 'query', 'data', 'new-table', 'new-object', 'exports', 'imports', 'users', 'roles', 'audit', 'backups', 'monitor'] as const;
 
 export type TabKind = (typeof TAB_KINDS)[number];
 

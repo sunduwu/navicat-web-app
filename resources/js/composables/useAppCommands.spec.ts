@@ -158,6 +158,40 @@ describe('administration commands (Phase 9A)', () => {
     });
 });
 
+describe('server monitor command', () => {
+    beforeEach(() => {
+        setActivePinia(createPinia());
+        permissions.value = ['server.monitor'];
+        engines.value = [{ type: 'sqlite', label: 'SQLite', monitor: { available: false, reason: 'SQLite has no server to monitor.' } }];
+        useConnectionsStore().hydrate([
+            { id: 9, name: 'Pg', type: 'pgsql', supportsSchemas: true, permissions: ['server.monitor'], state: { status: 'disconnected' } },
+            { id: 10, name: 'Shared', type: 'pgsql', supportsSchemas: true, permissions: ['structure.view'], state: { status: 'connected' } },
+            { id: 11, name: 'File', type: 'sqlite', supportsSchemas: false, permissions: ['server.monitor'], state: { status: 'connected' } },
+        ] as unknown as ConnectionProfile[]);
+    });
+    const select = (connectionId: number) => (useLayoutStore().explorerSelection = { id: 'c', label: 'c', kind: 'connection', expandable: true, location: { connectionId } } as ExplorerNode);
+
+    it('opens one tab for each selected connection', () => {
+        const { commands, menus } = useAppCommands();
+        const inTools = () => menus.value.find((menu) => menu.id === 'tools')!.items.find((entry) => entry.type === 'item' && entry.id === 'server-monitor') as MenuActionItem;
+        expect(inTools().unavailable).toBe('Select a connection in the explorer first');
+
+        select(9);
+        expect(inTools().unavailable).toBeUndefined();
+        commands.serverMonitor.run?.();
+        commands.serverMonitor.run?.();
+        expect(useWorkspaceStore().tabs.filter((tab) => tab.kind === 'monitor')).toHaveLength(1);
+        expect(useWorkspaceStore().activeTab).toMatchObject({ id: 'monitor:9', title: 'Monitor: Pg', params: { connectionId: 9 } });
+    });
+
+    it('says why a connection cannot be monitored', () => {
+        select(10);
+        expect(useAppCommands().commands.serverMonitor.unavailable).toBe('Requires the “Monitor servers” permission');
+        select(11);
+        expect(useAppCommands().commands.serverMonitor.unavailable).toBe('SQLite has no server to monitor.');
+    });
+});
+
 describe('backup commands', () => {
     const database = (connectionId: number): ExplorerNode => ({ id: 'd', label: 'shop', kind: 'database', expandable: true, location: { connectionId, database: 'shop' } });
     const engine = (type: string, backup: { available: boolean; reason: string | null }) => ({ type, label: type, backup: { ...backup, tools: [] } });

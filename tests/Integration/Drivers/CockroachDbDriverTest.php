@@ -37,6 +37,7 @@ class CockroachDbDriverTest extends NetworkDriverIntegrationTestCase
     use RoutineRunIntegration;
     use RowExportIntegration;
     use RowImportIntegration;
+    use ServerMonitorIntegration;
     use SqlExportIntegration;
     use TlsIntegration;
 
@@ -65,6 +66,11 @@ class CockroachDbDriverTest extends NetworkDriverIntegrationTestCase
     protected function sessionIdPattern(): string
     {
         return '/^crdb:[0-9a-f]{32}$/';
+    }
+
+    protected function unknownSessionId(): string
+    {
+        return 'crdb:'.str_repeat('0', 32);
     }
 
     /** CockroachDB cannot interrupt a cursor (a SELECT here): a slow UPDATE runs without one. */

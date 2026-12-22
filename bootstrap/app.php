@@ -81,6 +81,10 @@ return Application::configure(basePath: dirname(__DIR__))
             RateLimiter::for('backups', fn (Request $request): Limit => Limit::perMinute(10)
                 ->by('backups:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
 
+            // Phase 9C: the server monitor reads one section every five seconds.
+            RateLimiter::for('server-monitor', fn (Request $request): Limit => Limit::perMinute(120)
+                ->by('server-monitor:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
             // Imports: beginning one and reading its file; the file's pieces on their own.
             RateLimiter::for('imports', fn (Request $request): Limit => Limit::perMinute(
                 max(1, (int) config('database-connections.imports.requests_per_minute', 20)),
@@ -149,6 +153,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 'run_in_progress' => 409,
                 'object_not_found' => 404,
                 'schema_stale', 'preview_mismatch' => 409,
+                'session_gone', 'query_changed', 'nothing_running', 'session_protected' => 409,
                 default => 422,
             };
 

@@ -37,4 +37,6 @@ enum DriverFeature: string
     case DataExport = 'data_export';
     /** Phase 7B: rows written into a table for background imports (RowImportInterface). */
     case DataImport = 'data_import';
+    /** Phase 9C: the server's sessions, status and variables (ServerMonitorInterface). */
+    case ServerMonitoring = 'server_monitoring';
 }

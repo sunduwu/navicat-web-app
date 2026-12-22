@@ -43,7 +43,8 @@ final class EngineCatalog
      *     ssh: bool,
      *     verified: bool,
      *     closedFeatures: list<string>,
-     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>}
+     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>},
+     *     monitor: array{available: bool, reason: string|null}
      * }>
      */
     public function all(): array
@@ -70,7 +71,8 @@ final class EngineCatalog
      *     ssh: bool,
      *     verified: bool,
      *     closedFeatures: list<string>,
-     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>}
+     *     backup: array{available: bool, reason: string|null, tools: list<array{tool: string, found: bool, version: string|null}>},
+     *     monitor: array{available: bool, reason: string|null}
      * }
      */
     public function describe(DatabaseType $type): array
@@ -102,6 +104,8 @@ final class EngineCatalog
             'closedFeatures' => $type->closedFeatures(),
             // Phase 9B: whether backups can be made here (tools configured), and why not.
             'backup' => ($this->backupTools ?? new BackupTools([]))->availability($type)->toArray(),
+            // Phase 9C: whether the server can be monitored, and why not.
+            'monitor' => ['available' => $type->monitorUnavailableReason() === null, 'reason' => $type->monitorUnavailableReason()],
         ];
     }
 }

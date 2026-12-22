@@ -19,7 +19,9 @@ export type PermissionValue =
     | 'database.backup'
     | 'database.restore'
     | 'users.manage'
-    | 'audit.view';
+    | 'audit.view'
+    | 'server.monitor'
+    | 'server.kill';
 
 export interface AuthUser {
     id: number;
@@ -102,6 +104,8 @@ export interface DatabaseEngine {
     closedFeatures?: EngineFeature[];
     /** Phase 9B: whether backups can be made, and the tools found on the server. */
     backup?: EngineBackup;
+    /** Phase 9C: whether the server can be monitored, and why not. */
+    monitor?: { available: boolean; reason: string | null };
 }
 
 export type EngineFeature = 'designer' | 'objectEditor' | 'export' | 'import';

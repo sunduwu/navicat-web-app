@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\QueryHistoryController;
 use App\Http\Controllers\Api\RestoreController;
 use App\Http\Controllers\Api\SavedQueryController;
 use App\Http\Controllers\Api\SchemaController;
+use App\Http\Controllers\Api\ServerMonitorController;
 use App\Http\Controllers\Api\TableDataController;
 use App\Models\BackupSchedule;
 use App\Models\ConnectionProfile;
@@ -191,6 +192,16 @@ Route::middleware(['auth', 'auth.session', 'active', 'password.current'])->name(
         // Phase 9B: a backup of one database, and the connection's backup schedules.
         Route::post('backups', [BackupController::class, 'store'])->middleware('throttle:backups')->name('backups.store');
         Route::post('backup-schedules', [BackupScheduleController::class, 'store'])->middleware('throttle:backups')->name('backup-schedules.store');
+
+        // Phase 9C: what runs on the server. The tab reads one section every few seconds.
+        Route::prefix('monitor')->middleware('throttle:server-monitor')->name('monitor.')->group(function (): void {
+            Route::get('processes', [ServerMonitorController::class, 'processes'])->name('processes');
+            Route::get('status', [ServerMonitorController::class, 'status'])->name('status');
+            Route::get('variables', [ServerMonitorController::class, 'variables'])->name('variables');
+            Route::get('jobs', [ServerMonitorController::class, 'jobs'])->name('jobs');
+            Route::post('processes/stop', [ServerMonitorController::class, 'stop'])->name('stop');
+            Route::post('processes/kill', [ServerMonitorController::class, 'kill'])->name('kill');
+        });
 
         // Import of a file: begun here, uploaded and run through /imports/{import}.
         Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:imports')->name('imports.store');

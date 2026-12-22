@@ -1,5 +1,6 @@
 import { router, usePage } from '@inertiajs/vue3';
 import {
+    Activity,
     ArchiveRestore,
     Braces,
     Cable,
@@ -28,6 +29,7 @@ import {
     X,
 } from 'lucide-vue-next';
 import { computed, type Component } from 'vue';
+import { openMonitor } from '@/composables/useObjectTabs';
 import { queryParams, useQueryTabs } from '@/composables/useQueryTabs';
 import { useTheme } from '@/composables/useTheme';
 import { useConnectionsStore } from '@/stores/connections';
@@ -41,6 +43,7 @@ import type { BackupTarget } from '@/types/backups';
 import type { MenuActionItem, MenuDefinition } from '@/types/menu';
 import type { ExportTarget } from '@/types/exports';
 import { BACKUP_HINT, RESTORE_HINT, backupHint } from '@/utils/backups';
+import { monitorHint } from '@/utils/monitor';
 import { EXPORT_HINT, exportTarget } from '@/utils/exportMenus';
 import { importHint, importTargets } from '@/utils/importMenus';
 import { routes } from '@/utils/routes';
@@ -139,6 +142,13 @@ export function useAppCommands() {
         return profile?.state.status === 'connected' && location?.database !== undefined
             ? { connectionId: profile.id, database: location.database, schema: profile.supportsSchemas ? (location.schema ?? null) : null }
             : null;
+    });
+
+    /** The connection of whatever is selected in the explorer. */
+    const monitorTarget = computed(() => {
+        const location = layout.explorerSelection?.location;
+
+        return location ? connections.byId(location.connectionId) : undefined;
     });
 
     /** Why the selection cannot be backed up: the permission, the selection, the engine, then the connection's own rules. */
@@ -263,6 +273,16 @@ export function useAppCommands() {
             icon: HardDrive,
             unavailable: canBackup || canRestore ? undefined : BACKUP_HINT,
             run: canBackup || canRestore ? () => workspace.open('backups') : undefined,
+        } as AppCommand,
+        // Phase 9C: what runs on the server of the connection selected in the explorer.
+        serverMonitor: {
+            id: 'server-monitor',
+            label: 'Server Monitor…',
+            icon: Activity,
+            get unavailable(): string | undefined {
+                return monitorTarget.value ? monitorHint(monitorTarget.value, (page.props as { engines?: DatabaseEngine[] }).engines ?? [], permissions) : 'Select a connection in the explorer first';
+            },
+            run: () => monitorTarget.value && openMonitor(monitorTarget.value),
         } as AppCommand,
         // Phase 9A: administration tabs.
         userManagement: {
@@ -430,6 +450,8 @@ export function useAppCommands() {
                 item(commands.backup),
                 item(commands.restore),
                 item(commands.openBackups),
+                { type: 'separator' },
+                item(commands.serverMonitor),
             ],
         },
         // Phase 9A: shown to users who may manage users or read the audit log.

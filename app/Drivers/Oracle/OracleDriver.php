@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Drivers\Oracle;
 
+use App\Contracts\Database\ServerMonitorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
@@ -39,10 +40,11 @@ use PDOException;
  * the SQL editor stays pending until a COMMIT in the same run; whatever a run leaves
  * open is rolled back by QueryExecutionService and reported. DDL commits on its own.
  */
-class OracleDriver extends AbstractPdoDriver
+class OracleDriver extends AbstractPdoDriver implements ServerMonitorInterface
 {
     use OracleClosedFeatures;
     use OracleMetadata;
+    use OracleServerMonitor;
 
     public const OPEN_TRANSACTION_SQL = 'SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID AS LOCAL_TRANSACTION_ID FROM dual';
 
@@ -87,6 +89,7 @@ class OracleDriver extends AbstractPdoDriver
             DriverFeature::StoredFunctions,
             DriverFeature::Triggers,
             DriverFeature::MaterializedViews,
+            DriverFeature::ServerMonitoring,
             ...($this->canCancel ? [DriverFeature::QueryCancellation] : []),
         ], 128);
     }

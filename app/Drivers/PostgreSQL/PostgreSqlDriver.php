@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Drivers\PostgreSQL;
 
+use App\Contracts\Database\ServerMonitorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\DriverCapabilities;
 use App\Data\Database\Metadata\ColumnInfo;
@@ -52,12 +53,13 @@ use PDOException;
  *   inside it (the cursor probe uses a savepoint), so ROLLBACK undoes them. Read-only
  *   statements are always wrapped and rolled back, so they cannot open a transaction.
  */
-class PostgreSqlDriver extends AbstractPdoDriver
+class PostgreSqlDriver extends AbstractPdoDriver implements ServerMonitorInterface
 {
     use PostgreSqlObjectEditing;
     use PostgreSqlRowExport;
     use PostgreSqlRowImport;
     use PostgreSqlSchemaEditing;
+    use PostgreSqlServerMonitor;
 
     private const CURSOR = 'dbstudio_cursor';
 
@@ -100,6 +102,7 @@ class PostgreSqlDriver extends AbstractPdoDriver
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
             DriverFeature::DataImport,
+            DriverFeature::ServerMonitoring,
         ], 63);
     }
 

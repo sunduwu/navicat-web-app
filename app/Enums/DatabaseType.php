@@ -199,6 +199,12 @@ enum DatabaseType: string
         };
     }
 
+    /** Why the server monitor (Phase 9C) is not there for this engine, or null when it is. */
+    public function monitorUnavailableReason(): ?string
+    {
+        return $this === self::SQLite ? 'SQLite has no server to monitor.' : null;
+    }
+
     /**
      * The tools a backup and restore of this engine run, backup tool first. SQLite and
      * CockroachDB backups are built in.

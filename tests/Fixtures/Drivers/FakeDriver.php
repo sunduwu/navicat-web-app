@@ -10,6 +10,7 @@ use App\Contracts\Database\RecordEditorInterface;
 use App\Contracts\Database\RowExportInterface;
 use App\Contracts\Database\RowImportInterface;
 use App\Contracts\Database\SchemaEditorInterface;
+use App\Contracts\Database\ServerMonitorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\Connection\ConnectionTestResult;
 use App\Data\Database\DriverCapabilities;
@@ -25,6 +26,9 @@ use App\Data\Database\Metadata\DatabaseInfo;
 use App\Data\Database\Metadata\IndexInfo;
 use App\Data\Database\Metadata\TableInfo;
 use App\Data\Database\Metadata\TableReference;
+use App\Data\Database\Monitor\ServerStatus;
+use App\Data\Database\Monitor\SessionList;
+use App\Data\Database\Monitor\VariableList;
 use App\Data\Database\Objects\ObjectApplyResult;
 use App\Data\Database\Objects\ObjectReference;
 use App\Data\Database\Objects\ObjectSavePlan;
@@ -59,7 +63,7 @@ use Throwable;
  * In-memory test double for DatabaseConnectionManager tests. Performs no I/O.
  * Behaviour is controlled and observed through static state (reset() in setUp).
  */
-abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, RowImportInterface, SchemaEditorInterface
+abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterface, RecordEditorInterface, RowExportInterface, RowImportInterface, SchemaEditorInterface, ServerMonitorInterface
 {
     /** @var list<TableInfo> What getTables() reports (any database and schema). */
     public static array $tables = [];
@@ -206,6 +210,27 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
     /** @var (Closure(): void)|null Runs when an import commits, before anything else. */
     public static ?Closure $onCommit = null;
 
+    /** Whether the driver reports the server monitor (Phase 9C). */
+    public static bool $monitors = true;
+
+    public static ?SessionList $sessions = null;
+
+    public static ?ServerStatus $status = null;
+
+    public static ?VariableList $variables = null;
+
+    /** @var list<string> Session ids given to stopQuery(). */
+    public static array $stopped = [];
+
+    /** @var list<string> Session ids given to killSession(). */
+    public static array $killed = [];
+
+    /** What stopQuery() and killSession() answer. */
+    public static bool $monitorActionResult = true;
+
+    /** Thrown by stopQuery() and killSession(). */
+    public static ?DatabaseDriverException $monitorActionFailure = null;
+
     /** Whether the table of the running import can undo its rows (MyISAM cannot). */
     private static bool $importUndoable = true;
 
@@ -262,6 +287,56 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
         self::$onCommit = null;
         self::$importUndoable = true;
         self::$beginImportFailure = null;
+        self::$monitors = true;
+        self::$sessions = null;
+        self::$status = null;
+        self::$variables = null;
+        self::$stopped = [];
+        self::$killed = [];
+        self::$monitorActionResult = true;
+        self::$monitorActionFailure = null;
+    }
+
+    public function serverSessions(): SessionList
+    {
+        $this->ensureConnected();
+
+        return self::$sessions ?? new SessionList([]);
+    }
+
+    public function serverStatus(): ServerStatus
+    {
+        $this->ensureConnected();
+
+        return self::$status ?? new ServerStatus(null, null, null, null, null, 'queries/s');
+    }
+
+    public function serverVariables(): VariableList
+    {
+        $this->ensureConnected();
+
+        return self::$variables ?? new VariableList([]);
+    }
+
+    public function stopQueryUnavailable(): ?string
+    {
+        return null;
+    }
+
+    public function stopQuery(string $sessionId): bool
+    {
+        $this->ensureConnected();
+        self::$stopped[] = $sessionId;
+
+        return self::$monitorActionFailure === null ? self::$monitorActionResult : throw self::$monitorActionFailure;
+    }
+
+    public function killSession(string $sessionId): bool
+    {
+        $this->ensureConnected();
+        self::$killed[] = $sessionId;
+
+        return self::$monitorActionFailure === null ? self::$monitorActionResult : throw self::$monitorActionFailure;
     }
 
     public static function objectKey(ObjectReference $object): string
@@ -271,7 +346,7 @@ abstract class FakeDriver implements DatabaseDriverInterface, ObjectEditorInterf
 
     public function capabilities(): DriverCapabilities
     {
-        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing, DriverFeature::DataExport, DriverFeature::DataImport]);
+        return new DriverCapabilities([DriverFeature::Transactions, DriverFeature::RecordEditing, DriverFeature::SchemaEditing, DriverFeature::ObjectEditing, DriverFeature::DataExport, DriverFeature::DataImport, ...(self::$monitors ? [DriverFeature::ServerMonitoring] : [])]);
     }
 
     public function connect(ConnectionConfig $config): void

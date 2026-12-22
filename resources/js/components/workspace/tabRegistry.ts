@@ -1,4 +1,4 @@
-import { Database, FileCode2, FileDown, FilePlus2, FileUp, HardDrive, Info, Keyboard, ScrollText, Settings, ShieldCheck, SquarePlus, SquareTerminal, Table2, TableProperties, Users } from 'lucide-vue-next';
+import { Activity, Database, FileCode2, FileDown, FilePlus2, FileUp, HardDrive, Info, Keyboard, ScrollText, Settings, ShieldCheck, SquarePlus, SquareTerminal, Table2, TableProperties, Users } from 'lucide-vue-next';
 import { type Component, defineAsyncComponent } from 'vue';
 import type { TabKind } from '@/types/workspace';
 
@@ -28,6 +28,7 @@ export const tabRegistry: Record<TabKind, TabKindDefinition> = {
     roles: { icon: ShieldCheck, component: defineAsyncComponent(() => import('./tabs/RolesTab.vue')) },
     audit: { icon: ScrollText, component: defineAsyncComponent(() => import('./tabs/AuditLogTab.vue')) },
     backups: { icon: HardDrive, component: defineAsyncComponent(() => import('./tabs/BackupsTab.vue')) },
+    monitor: { icon: Activity, component: defineAsyncComponent(() => import('./tabs/MonitorTab.vue')) },
 };
 
 export function tabIcon(kind: TabKind): Component {

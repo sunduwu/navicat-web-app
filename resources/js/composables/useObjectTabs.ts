@@ -3,6 +3,11 @@ import type { ExplorerLocation, MetadataObjectKind } from '@/types/explorer';
 import { isObjectKind, type ObjectKind, type ObjectLocation } from '@/types/objects';
 import { qualifiedName } from '@/utils/explorerNodes';
 
+/** One server monitor tab for each connection (Phase 9C). */
+export function openMonitor(profile: { id: number; name: string }): void {
+    useWorkspaceStore().open('monitor', { key: String(profile.id), title: `Monitor: ${profile.name}`, params: { connectionId: profile.id } });
+}
+
 type TabParams = Record<string, string | number | boolean | null>;
 
 export interface StructureTabParams {

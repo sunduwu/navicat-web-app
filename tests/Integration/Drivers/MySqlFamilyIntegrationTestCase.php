@@ -40,9 +40,15 @@ abstract class MySqlFamilyIntegrationTestCase extends NetworkDriverIntegrationTe
     use RoutineRunIntegration;
     use RowExportIntegration;
     use RowImportIntegration;
+    use ServerMonitorIntegration;
     use SqlExportIntegration;
 
     private ?string $database = null;
+
+    protected function unknownSessionId(): string
+    {
+        return '4294967000';
+    }
 
     protected function requiredExtension(): string
     {

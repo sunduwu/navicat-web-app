@@ -19,6 +19,7 @@ const DEFAULT_TITLES: Record<TabKind, string> = {
     users: 'Users',
     roles: 'Roles & Permissions',
     audit: 'Audit Log',
+    monitor: 'Server Monitor',
 };
 
 /** Says why a tab should not be closed silently (its unsaved work), or null. */

@@ -16,7 +16,8 @@ use Illuminate\Database\Eloquent\Builder;
  *
  * - Owner: the role's permissions.
  * - Write share: the role's permissions, minus the owner-only ones (managing the
- *   connection, backup and restore).
+ *   connection, backup and restore). The server monitor stays: such a user can run the
+ *   same statements in the SQL editor.
  * - Read share: the role's permissions limited to viewing structure, running SQL (in
  *   read-only mode; not on SQL Server, which has none) and exporting.
  *

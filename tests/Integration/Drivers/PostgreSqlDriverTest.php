@@ -37,6 +37,7 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
     use RoutineRunIntegration;
     use RowExportIntegration;
     use RowImportIntegration;
+    use ServerMonitorIntegration;
     use SqlExportIntegration;
     use TlsIntegration;
 
@@ -106,6 +107,47 @@ class PostgreSqlDriverTest extends NetworkDriverIntegrationTestCase
     protected function envPrefix(): string
     {
         return 'DB_IT_PGSQL';
+    }
+
+    /** This application reads through a cursor, and PostgreSQL reports only its FETCH. */
+    protected function monitoredQueryText(): string
+    {
+        return 'FETCH FORWARD';
+    }
+
+    protected function unknownSessionId(): string
+    {
+        return '2147480000:1700000000000000';
+    }
+
+    public function test_monitor_names_the_blocking_session(): void
+    {
+        $holder = $this->makeDriver();
+        $holder->connect($this->config());
+
+        try {
+            $holder->executeQuery('BEGIN');
+            $holder->executeQuery('SELECT pg_advisory_xact_lock(90210, 9)');
+            $number = explode(':', (string) $holder->sessionId())[0];
+
+            $this->lockedStatement = 'SELECT pg_advisory_xact_lock(90210, 9)';
+            $this->withVictim(function (string $id) use ($holder, $number): void {
+                for ($try = 0; $try < 20 && $this->monitoredSession($id)?->blockedBy === []; $try++) {
+                    usleep(100_000);
+                }
+                $this->assertSame([$number], $this->monitoredSession($id)?->blockedBy);
+                $holder->rollBackTransaction();
+            });
+        } finally {
+            $holder->disconnect();
+        }
+    }
+
+    private ?string $lockedStatement = null;
+
+    protected function cancellableSlowStatement(): string
+    {
+        return $this->lockedStatement ?? parent::cancellableSlowStatement();
     }
 
     protected function requiredExtension(): string

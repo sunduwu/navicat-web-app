@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Drivers\SQLServer;
 
+use App\Contracts\Database\ServerMonitorInterface;
 use App\Data\Database\Connection\ConnectionConfig;
 use App\Data\Database\DriverCapabilities;
 use App\Data\Database\Metadata\ColumnInfo;
@@ -53,12 +54,13 @@ use PDOStatement;
  * - TLS: Encrypt / TrustServerCertificate; verification uses the system trust store
  *   (ODBC Driver 17 takes no CA file).
  */
-class SqlServerDriver extends AbstractPdoDriver
+class SqlServerDriver extends AbstractPdoDriver implements ServerMonitorInterface
 {
     use SqlServerObjectEditing;
     use SqlServerRowExport;
     use SqlServerRowImport;
     use SqlServerSchemaEditing;
+    use SqlServerServerMonitor;
 
     public const READ_ONLY_REFUSAL = 'SQL Server cannot run a statement in read-only mode. Running SQL here needs the Modify records or Modify schemas permission.';
 
@@ -110,6 +112,7 @@ class SqlServerDriver extends AbstractPdoDriver
             DriverFeature::ObjectEditing,
             DriverFeature::DataExport,
             DriverFeature::DataImport,
+            DriverFeature::ServerMonitoring,
             ...($this->canCancel ? [DriverFeature::QueryCancellation] : []),
             DriverFeature::StoredProcedures,
             DriverFeature::StoredFunctions,
@@ -197,28 +200,7 @@ class SqlServerDriver extends AbstractPdoDriver
             throw UnsupportedFeatureException::feature($this->type(), DriverFeature::QueryCancellation);
         }
 
-        if (preg_match('/^(\d{1,5}):(\d{1,20})$/', $sessionId, $parts) !== 1) {
-            throw new QueryExecutionException('Invalid session id.');
-        }
-
-        try {
-            $statement = $this->pdo()->prepare("SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = ? AND DATEDIFF_BIG(MILLISECOND, '19700101', login_time) = ?");
-            $statement->bindValue(1, (int) $parts[1], PDO::PARAM_INT);
-            $statement->bindValue(2, $parts[2], PDO::PARAM_STR);
-            $statement->execute();
-            $found = (int) $statement->fetchColumn() === 1;
-            $statement->closeCursor();
-
-            if (! $found) {
-                return false;
-            }
-
-            $this->pdo()->exec('KILL '.(int) $parts[1]);
-
-            return true;
-        } catch (PDOException $exception) {
-            throw $this->classifyStatementError($exception, null);
-        }
+        return $this->killSession($sessionId);
     }
 
     /**

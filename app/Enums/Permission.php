@@ -22,6 +22,8 @@ enum Permission: string
     case RestoreDatabases = 'database.restore';
     case ManageUsers = 'users.manage';
     case ViewAuditLog = 'audit.view';
+    case MonitorServers = 'server.monitor';
+    case KillSessions = 'server.kill';
 
     public function label(): string
     {
@@ -37,6 +39,8 @@ enum Permission: string
             self::RestoreDatabases => 'Restore databases',
             self::ManageUsers => 'Manage users',
             self::ViewAuditLog => 'View audit log',
+            self::MonitorServers => 'Monitor servers',
+            self::KillSessions => 'Stop queries and sessions',
         };
     }
 }
